@@ -1,0 +1,60 @@
+# 企业官网网页抓取与标准化 HTML 生成 — 配置模板
+#
+# 使用方法：
+#   1. 复制本文件为 config.yaml：  cp config.yaml.example config.yaml
+#   2. 将下方 api_key 改为自己的密钥，或直接用环境变量（推荐）：
+#        export DEEPSEEK_API_KEY="sk-你的真实密钥"
+#      然后本文件里写 api_key: ${DEEPSEEK_API_KEY}
+#   3. 修改 output.root_dir 为你本机希望存放抓取结果的目录
+#
+# 注意：config.yaml 已被 .gitignore 忽略，不会上传到 Git 仓库。
+
+# 输出配置
+output:
+  root_dir: "./output"                       # 改为你本机的绝对/相对路径
+  naming_template: "{lowest_level}"          # 新闻场景可切换为 "{index}_{riqi}_{title}"
+  max_filename_length: 200
+
+# LLM 配置（DeepSeek 兼容 OpenAI 协议）
+llm:
+  provider: openai
+  model: deepseek-chat
+  api_key: ${DEEPSEEK_API_KEY}               # 推荐用环境变量，勿硬编码真实密钥
+  base_url: "https://api.deepseek.com"
+  temperature: 0.1
+  max_tokens: 4096
+  json_retries: 3
+  kv_retries: 3
+  request_timeout: 60
+
+# 网页抓取配置
+fetch:
+  httpx_timeout: 15
+  playwright_timeout: 30
+  user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+  request_interval: 1.0
+  retry_times: 3
+  js_reader_fallback: true
+
+# 分页与深度限制
+limits:
+  max_depth: null
+  max_pagination_pages: 1
+  max_total_pages: null
+  max_workers: 4
+
+# 内容验证
+validation:
+  enabled: true
+  retry_once_on_fail: true
+
+# 日志配置
+logging:
+  level: INFO
+  file: "logs/crawler.log"
+  rotation: "10 MB"
+  retention: "7 days"
+
+# 前端轮询配置
+frontend:
+  poll_interval: 2.0

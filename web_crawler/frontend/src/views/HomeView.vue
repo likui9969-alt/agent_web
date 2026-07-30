@@ -1,0 +1,423 @@
+<template>
+  <div class="home-view">
+    <!-- Hero 区 -->
+    <div class="hero-section">
+      <div class="hero-content">
+        <h1 class="hero-title">企业官网内容标准化归档</h1>
+        <p class="hero-subtitle">
+          输入官网地址，自动发现栏目、提取正文、生成标准化 HTML 归档文件
+        </p>
+        <UrlInput :loading="starting" @start="handleStart" />
+      </div>
+    </div>
+
+    <!-- 统计卡 -->
+    <el-row :gutter="16" class="stat-cards" v-if="taskStore.tasks.length">
+      <el-col :xs="12" :sm="12" :md="6">
+        <div class="stat-card">
+          <el-icon size="28" color="var(--color-primary)"><DocumentChecked /></el-icon>
+          <div class="stat-value">{{ taskStore.tasks.length }}</div>
+          <div class="stat-label">总任务</div>
+        </div>
+      </el-col>
+      <el-col :xs="12" :sm="12" :md="6">
+        <div class="stat-card">
+          <el-icon size="28" color="var(--color-accent)"><Loading /></el-icon>
+          <div class="stat-value">{{ activeCount }}</div>
+          <div class="stat-label">进行中</div>
+        </div>
+      </el-col>
+      <el-col :xs="12" :sm="12" :md="6">
+        <div class="stat-card">
+          <el-icon size="28" color="var(--color-success)"><CircleCheck /></el-icon>
+          <div class="stat-value">{{ completedCount }}</div>
+          <div class="stat-label">已完成</div>
+        </div>
+      </el-col>
+      <el-col :xs="12" :sm="12" :md="6">
+        <div class="stat-card">
+          <el-icon size="28" color="var(--color-danger)"><CircleClose /></el-icon>
+          <div class="stat-value">{{ failedCount }}</div>
+          <div class="stat-label">失败</div>
+        </div>
+      </el-col>
+    </el-row>
+
+    <!-- 任务卡片列表 -->
+    <div class="task-list-section" v-if="taskStore.tasks.length">
+      <div class="section-header">
+        <h3>最近任务</h3>
+        <el-tag type="info">{{ taskStore.tasks.length }} 个任务</el-tag>
+      </div>
+
+      <div class="task-cards">
+        <div
+          v-for="task in taskStore.tasks"
+          :key="task.task_id"
+          class="task-card"
+          @click="goToTask(task.task_id)"
+        >
+          <div class="status-strip" :class="task.status"></div>
+          <div class="task-card-body">
+            <div class="task-main">
+              <div class="task-title-row">
+                <el-tag :type="statusType(task.status)" effect="dark" round size="small">
+                  {{ statusText(task.status) }}
+                </el-tag>
+                <span class="task-id" :title="task.task_id">{{ task.task_id }}</span>
+              </div>
+              <div class="task-url" :title="task.user_input">{{ task.user_input }}</div>
+            </div>
+
+            <div class="task-progress">
+              <el-progress
+                :percentage="Math.round(task.progress?.percent || 0)"
+                :status="progressStatus(task.status)"
+                :stroke-width="10"
+                :show-text="false"
+              />
+              <div class="progress-text">
+                {{ task.progress?.completed || 0 }} / {{ task.progress?.total || 0 }} 页面
+              </div>
+            </div>
+
+            <div class="task-meta">
+              <span v-if="task.company_name">{{ task.company_name }}</span>
+              <span v-else class="text-muted">未知企业</span>
+              <el-button link type="primary" @click.stop="goToTask(task.task_id)">
+                查看详情
+              </el-button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 空状态 -->
+    <div class="empty-state" v-else>
+      <el-empty description="暂无抓取任务">
+        <template #image>
+          <svg
+            viewBox="0 0 200 160"
+            xmlns="http://www.w3.org/2000/svg"
+            class="empty-illustration"
+          >
+            <rect x="20" y="40" width="160" height="110" rx="8" fill="#f0f2f5" />
+            <rect x="35" y="60" width="90" height="8" rx="4" fill="#d4d7de" />
+            <rect x="35" y="78" width="70" height="8" rx="4" fill="#d4d7de" />
+            <rect x="35" y="96" width="110" height="8" rx="4" fill="#d4d7de" />
+            <circle cx="155" cy="110" r="22" fill="#1a3a6c" opacity="0.12" />
+            <path
+              d="M147 110 L153 116 L165 104"
+              stroke="#1a3a6c"
+              stroke-width="4"
+              fill="none"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+        </template>
+        <template #description>
+          <div class="empty-title">开始你的第一次抓取</div>
+          <div class="empty-desc">在上方输入官网 URL，一键生成标准化归档</div>
+        </template>
+      </el-empty>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { ref, computed, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
+import {
+  DocumentChecked,
+  Loading,
+  CircleCheck,
+  CircleClose,
+} from '@element-plus/icons-vue'
+import { useTaskStore } from '@/stores/taskStore'
+import { startTask, getTaskStatus } from '@/api/crawl'
+import { POLL_INTERVAL_HOME } from '@/config/constants'
+import { usePolling } from '@/composables/usePolling'
+import UrlInput from '@/components/UrlInput.vue'
+
+const router = useRouter()
+const taskStore = useTaskStore()
+
+const starting = ref(false)
+const ACTIVE_STATUSES = ['pending', 'running', 'stopping']
+
+const activeCount = computed(() =>
+  taskStore.tasks.filter((t) => ACTIVE_STATUSES.includes(t.status)).length
+)
+const completedCount = computed(() =>
+  taskStore.tasks.filter((t) => t.status === 'completed').length
+)
+const failedCount = computed(() =>
+  taskStore.tasks.filter((t) => t.status === 'failed').length
+)
+
+async function handleStart(url) {
+  starting.value = true
+  try {
+    const res = await startTask(url)
+    taskStore.addTask({
+      task_id: res.task_id,
+      status: res.status,
+      user_input: url,
+      progress: { total: 0, completed: 0, percent: 0 },
+    })
+    saveTasks()
+    router.push(`/task/${res.task_id}`)
+  } finally {
+    starting.value = false
+  }
+}
+
+function goToTask(taskId) {
+  router.push(`/task/${taskId}`)
+}
+
+const statusMap = {
+  pending: { text: '等待中', type: 'info' },
+  running: { text: '进行中', type: 'primary' },
+  stopping: { text: '停止中', type: 'warning' },
+  completed: { text: '已完成', type: 'success' },
+  failed: { text: '失败', type: 'danger' },
+  stopped: { text: '已停止', type: 'warning' },
+}
+
+function statusType(status) {
+  return statusMap[status]?.type || 'info'
+}
+
+function statusText(status) {
+  return statusMap[status]?.text || status
+}
+
+function progressStatus(status) {
+  if (status === 'failed') return 'exception'
+  if (status === 'completed') return 'success'
+  return undefined
+}
+
+async function refreshTasks() {
+  const activeTasks = taskStore.tasks.filter((t) => ACTIVE_STATUSES.includes(t.status))
+  for (const task of activeTasks) {
+    try {
+      const status = await getTaskStatus(task.task_id)
+      taskStore.upsertTask({ ...status, user_input: task.user_input })
+    } catch (e) {
+      // 单个任务失败不影响其他任务
+    }
+  }
+  if (activeTasks.length) {
+    saveTasks()
+  }
+}
+
+function saveTasks() {
+  localStorage.setItem('crawler_tasks', JSON.stringify(taskStore.tasks))
+}
+
+onMounted(() => {
+  const saved = localStorage.getItem('crawler_tasks')
+  if (saved) {
+    try {
+      taskStore.tasks = JSON.parse(saved)
+    } catch (e) {
+      // ignore
+    }
+  }
+})
+
+usePolling(refreshTasks, POLL_INTERVAL_HOME)
+</script>
+
+<style scoped>
+.hero-section {
+  background: linear-gradient(135deg, var(--color-primary) 0%, #0f2444 100%);
+  border-radius: var(--radius-base);
+  padding: 56px var(--space-xl);
+  color: #fff;
+  text-align: center;
+  box-shadow: var(--shadow-hover);
+}
+.hero-content {
+  max-width: 800px;
+  margin: 0 auto;
+}
+.hero-title {
+  font-size: 36px;
+  font-weight: 800;
+  margin: 0 0 12px;
+  letter-spacing: 1px;
+}
+.hero-subtitle {
+  font-size: 16px;
+  color: rgba(255, 255, 255, 0.85);
+  margin-bottom: 32px;
+  line-height: 1.6;
+}
+
+.stat-cards {
+  margin-top: var(--space-lg);
+}
+.stat-card {
+  background: var(--color-bg-white);
+  border-radius: var(--radius-base);
+  box-shadow: var(--shadow-card);
+  padding: var(--space-lg);
+  text-align: center;
+  transition: transform 0.2s, box-shadow 0.2s;
+}
+.stat-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-hover);
+}
+.stat-value {
+  font-size: 28px;
+  font-weight: 700;
+  color: var(--color-text);
+  margin: 8px 0 2px;
+}
+.stat-label {
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+.task-list-section {
+  margin-top: var(--space-xl);
+}
+.section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--space-md);
+}
+.section-header h3 {
+  margin: 0;
+  font-size: 18px;
+  color: var(--color-text);
+}
+
+.task-cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+.task-card {
+  display: flex;
+  background: var(--color-bg-white);
+  border-radius: var(--radius-base);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+  cursor: pointer;
+  transition: transform 0.2s, box-shadow 0.2s;
+}
+.task-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-hover);
+}
+.status-strip {
+  width: 6px;
+  flex-shrink: 0;
+}
+.status-strip.pending,
+.status-strip.running {
+  background: var(--color-primary);
+}
+.status-strip.completed {
+  background: var(--color-success);
+}
+.status-strip.failed {
+  background: var(--color-danger);
+}
+.status-strip.stopped,
+.status-strip.stopping {
+  background: var(--color-warning);
+}
+.task-card-body {
+  flex: 1;
+  padding: var(--space-lg);
+  display: grid;
+  grid-template-columns: 1fr 220px auto;
+  gap: var(--space-lg);
+  align-items: center;
+}
+.task-title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  margin-bottom: var(--space-sm);
+}
+.task-id {
+  font-size: 13px;
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+}
+.task-url {
+  font-size: 14px;
+  color: var(--color-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.progress-text {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  text-align: right;
+}
+.task-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  font-size: 13px;
+  color: var(--color-text-secondary);
+  justify-content: flex-end;
+}
+.text-muted {
+  color: var(--color-text-placeholder);
+}
+
+.empty-state {
+  margin-top: var(--space-xl);
+  background: var(--color-bg-white);
+  border-radius: var(--radius-base);
+  box-shadow: var(--shadow-card);
+  padding: 48px;
+}
+.empty-illustration {
+  width: 160px;
+  height: 128px;
+  margin: 0 auto;
+}
+.empty-title {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--color-text);
+  margin-bottom: 6px;
+}
+.empty-desc {
+  font-size: 14px;
+  color: var(--color-text-secondary);
+}
+
+@media (max-width: 768px) {
+  .hero-title {
+    font-size: 26px;
+  }
+  .task-card-body {
+    grid-template-columns: 1fr;
+    gap: var(--space-md);
+  }
+  .task-meta {
+    justify-content: flex-start;
+  }
+}
+</style>

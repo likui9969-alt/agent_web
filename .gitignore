@@ -1,0 +1,71 @@
+# ===================== 依赖与构建产物 =====================
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+
+# ===================== Python =====================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.venv/
+venv/
+env/
+ENV/
+.pytest_cache/
+
+# ===================== 本地配置 & 密钥（切勿提交） =====================
+# 真实配置文件含 API Key 与机器专属路径，必须忽略；
+# 仓库只保留 config.yaml.example 模板，使用者自行 cp 生成 config.yaml。
+config.yaml
+config.yaml.bak
+.env
+.env.*
+!.env.example
+
+# ===================== 数据库 & 日志 & 输出 =====================
+*.db
+*.sqlite
+*.sqlite3
+*.log
+logs/
+output/
+
+# 抓取结果（含真实企业数据，如 中国银行，切勿上传）
+output_real/
+web_crawler/backend/tests/output/
+web_crawler/backend/tests/output_*/
+
+# ===================== AI IDE 工作目录 =====================
+.trae/
+
+# ===================== Agent 工作记忆（本地，含审计笔记，不公开） =====================
+.workbuddy/
+
+# ===================== 参考文献 / 内部资料（不公开） =====================
+抓取web项目理解.doc
+网页抓取与标准化HTML生成执行规范.docx
+Coze工作流流程简述(2).docx
+包含数据库字段的清洗提示词.docx
+单个页面清洗提示词.docx
+话术(1).xlsx
+docs_content.txt
+qwen_understanding.txt
+让智能体把网页链接和发布时间加到源文件里的提示词.txt
+read_doc_file.py
+read_docs.py
+
+# ===================== 内部开发过程产物（非源码，不公开） =====================
+web_crawler/frontend/frontend_beautify_suggestions.md
+web_crawler/backend/docs/module_qa_log.md
+web_crawler/backend/review_report_m*.md
+web_crawler/backend/run_report_e2e.md
+
+# ===================== IDE & OS =====================
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
