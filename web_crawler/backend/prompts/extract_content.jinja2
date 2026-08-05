@@ -1,0 +1,51 @@
+你是一个网页正文提取助手。请从以下 HTML 页面中提取核心结构化内容。
+
+页面 URL：{{ page_url }}
+一级栏目：{{ ywlx1 }}
+二级栏目：{{ ywlx2 }}
+三级栏目：{{ ywlx3 }}
+四级栏目：{{ ywlx4 }}
+页面 HTML（已预处理）：
+{{ html_content[:8000] }}
+
+提取要求：
+1. 公司名称（gsmc）：从 title、版权信息、logo alt 中识别。
+2. 发文日期（riqi）：从 <time> 标签、发布日期字段提取；格式为 YYYY-MM-DD 或 YYYY-MM-DD HH:MM:SS；没有则空字符串。
+3. 来源（source）、作者（author）、浏览量（views）：从页面信息区提取；没有则空字符串。
+4. 文章标题（title）：优先 H1，其次 <title> 标签，不得为空。
+5. title_style：标题样式字典，格式 {"color":"","font_size":"","font_weight":"","text_align":""}，没有则空字典 {}。
+6. 正文 content_blocks：必须且只能使用以下 6 种类型之一：heading、paragraph、image、video、table、form。
+7. 每个 content_block 字段：
+   {
+     "type": "heading/paragraph/image/video/table/form",
+     "content": "文本内容（仅 heading/paragraph）",
+     "src": "图片或视频 URL（仅 image/video）",
+     "alt": "图片 alt 文本",
+     "caption": "图片/视频说明文字，必须真实可见",
+     "headers": ["表头1", "表头2"],
+     "rows": [["a", "b"], ["c", "d"]],
+     "form_html": "表单原始 HTML",
+     "style_hint": "仅以下之一：normal、bold、red、blue、center、image_center、image_gallery、section_title、basic_table",
+     "style": {"color": "", "font_size": "", "font_weight": "", "text_align": ""}
+   }
+8. 图片 URL 必须来自 img 的真实 src/data-src/original-src/lazy-src，禁止根据路径拼接。
+9. 保留正文核心表单（留言、报名、申请、反馈、联系），删除页脚/客服/广告浮窗中的表单。
+10. 输出 download_link：如果正文有文件下载链接，列出 URL；没有则空字符串。
+11. extract_status 三态：success（提取到正文/图片/视频/表格/表单任一）、partial（只有部分内容）、failed（无有效内容）。
+12. 禁止输出 html 字段、markdown、解释说明。
+
+输出格式（严格 JSON）：
+{
+  "gsmc": "",
+  "riqi": "",
+  "source": "",
+  "author": "",
+  "views": "",
+  "title": "",
+  "title_style": {"color": "", "font_size": "", "font_weight": "", "text_align": ""},
+  "download_link": "",
+  "content_blocks": [],
+  "extract_status": "success"
+}
+
+请只输出 JSON，不要包含任何 markdown 代码块或解释文字。

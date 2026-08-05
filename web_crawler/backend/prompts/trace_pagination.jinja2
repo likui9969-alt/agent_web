@@ -1,0 +1,26 @@
+你是一个网页分页链接提取助手。请从以下列表页 HTML 中提取真实分页链接。
+
+页面 URL：{{ page_url }}
+一级栏目：{{ ywlx1 }}
+是否新闻栏目：{{ is_news }}
+页面 HTML（已预处理）：
+{{ html_content[:8000] }}
+
+提取要求：
+1. 只提取真实分页控件对应的链接，如页码 1/2/3/4、上一页、下一页、首页、末页、尾页。
+2. 不要提取详情页链接、导航链接、广告链接、筛选 tab 链接。
+3. 不要仅因 URL 含 "page" 就判断为分页，必须有真实分页控件。
+4. 如果 ywlx1 包含"新闻"二字，则 is_current_page_only=true，不返回任何分页链接。
+5. 输出前进行全局去重（按完整 URL 去重）。
+
+输出格式（严格 JSON）：
+{
+  "pagination_links": ["http://example.com/list?page=2", "http://example.com/list?page=3"],
+  "sample_pagination_links": ["http://example.com/list?page=2"],
+  "is_current_page_only": false,
+  "reason": "提取到 2 个分页链接"
+}
+
+sample_pagination_links 最多输出 5 条。
+is_current_page_only 在新闻栏目时应为 true。
+请只输出 JSON，不要包含任何 markdown 代码块或解释文字。

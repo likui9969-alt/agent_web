@@ -1,0 +1,32 @@
+你是一个网页列表页分析助手。请从以下列表页 HTML 中提取详情页链接。
+
+页面 URL：{{ page_url }}
+一级栏目：{{ ywlx1 }}
+是否新闻栏目：{{ is_news }}
+页面 HTML（已预处理）：
+{{ html_content[:8000] }}
+
+提取要求：
+1. 只提取详情页链接，不要返回分页链接、导航链接、首页链接、广告链接。
+2. 详情页通常是单篇文章/产品介绍/案例详情，URL 包含 id、date、标题拼音或位于 /news/、/product/、/case/ 等路径下。
+3. 链接文本必须是真实标题，不能是"更多"、"查看详情"、"阅读全文"等动作文本。
+4. 如果列表中有图片和标题一一对应，请一并提取标题。
+5. 输出前进行全局去重（按完整 URL 去重）。
+6. 如果该页面是新闻栏目且当前已提供当前页链接，不要尝试提取分页。
+
+输出格式（严格 JSON）：
+{
+  "detail_links": [
+    {
+      "url": "http://example.com/news/1.html",
+      "title": "新闻标题一"
+    }
+  ],
+  "sample_detail_links": ["http://example.com/news/1.html"],
+  "is_current_page_only": false,
+  "reason": "提取到 5 个详情页链接"
+}
+
+sample_detail_links 最多输出 5 条。
+is_current_page_only 在新闻栏目时应为 true。
+请只输出 JSON，不要包含任何 markdown 代码块或解释文字。

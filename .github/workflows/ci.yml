@@ -1,0 +1,152 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  schedule:
+    - cron: "0 2 */2 * *"   # 每 2 天凌晨 2 点（UTC）跑真实站点 E2E 冒烟
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ── 1. Python lint（ruff，硬性门禁）──────────────────────────────
+  lint:
+    name: Python lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install ruff
+        run: pip install ruff
+
+      - name: Ruff check
+        working-directory: web_crawler/backend
+        run: ruff check .
+
+  # ── 1b. 前端 lint（eslint，硬性门禁）────────────────────────────
+  frontend-lint:
+    name: Frontend lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web_crawler/frontend/package-lock.json
+
+      - name: Install dependencies
+        working-directory: web_crawler/frontend
+        run: npm ci
+
+      - name: ESLint check
+        working-directory: web_crawler/frontend
+        run: npx eslint src/ --max-warnings 0
+
+  # ── 2. 密钥扫描（gitleaks，发现真实密钥直接失败）────────────────
+  secret-scan:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ── 3. 后端测试（unit + integration，mock 网络，无 LLM）─────────
+  backend-test:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: web_crawler/backend/requirements.txt
+
+      - name: Install dependencies
+        working-directory: web_crawler/backend
+        run: pip install -r requirements.txt && pip install pytest-cov
+
+      - name: Run pytest with coverage
+        working-directory: web_crawler/backend
+        env:
+          ADMIN_API_KEY: test-api-key   # conftest.py 会覆盖，此值仅为兜底
+        run: pytest --cov=api --cov=graph --cov=tools --cov=models --cov=services --cov-report=term-missing --cov-report=xml --cov-fail-under=40 -q
+
+  # ── 4. 前端测试 + 构建 ────────────────────────────────────────────
+  frontend-test:
+    name: Frontend tests & build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web_crawler/frontend/package-lock.json
+
+      - name: Install dependencies
+        working-directory: web_crawler/frontend
+        run: npm ci
+
+      - name: Run vitest
+        working-directory: web_crawler/frontend
+        run: npm test
+
+      - name: Build
+        working-directory: web_crawler/frontend
+        run: npm run build
+
+  # ── 5. 真实站点 E2E 冒烟（仅定时/手动触发，不进 PR 门禁）────────
+  # 依赖：DEEPSEEK_API_KEY（GitHub Secret）、真实网络、Playwright 浏览器
+  # 测试文件：tests/test_e2e_smoke.py（标记 @pytest.mark.e2e）
+  e2e-smoke:
+    name: E2E smoke (nightly)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: [backend-test, frontend-test]
+    runs-on: ubuntu-latest
+    env:
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+      ADMIN_API_KEY: ${{ secrets.ADMIN_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        working-directory: web_crawler/backend
+        run: |
+          pip install -r requirements.txt
+          python -m playwright install chromium --with-deps
+
+      - name: Run E2E smoke
+        working-directory: web_crawler/backend
+        run: pytest -m e2e -q --tb=short
+
+      - name: Upload e2e report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-report
+          path: |
+            web_crawler/backend/output/
+            web_crawler/backend/logs/
+          retention-days: 7

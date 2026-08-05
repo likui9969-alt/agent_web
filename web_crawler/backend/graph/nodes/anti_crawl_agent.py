@@ -1,0 +1,254 @@
+"""反爬专家 Agent 节点（方向 B）。
+
+职责：
+1. 在 fetch_page 抓取失败（三级降级 + 两层 JS 重试均失败）后介入；
+2. 分析失败原因（HTTP 状态码、错误信息、HTML 片段）；
+3. 调 LLM 决策下一步策略（playwright_with_headers / trafilatura / give_up）；
+4. 按决策重试抓取，成功则更新 current_page，失败则放弃进入下一个 URL。
+
+接入位置：fetch_page → (失败) → anti_crawl_agent → (成功) check_wechat / (放弃) fetch_page
+
+设计要点：
+- 仅在 fetch_page 失败时介入（通过条件边路由）；
+- LLM 失败时回退到 give_up（不无限重试）；
+- 决策写入 state.agent_decisions 供前端展示；
+- 受 agents.max_llm_calls_per_page 全局上限保护。
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from pydantic import BaseModel, Field
+
+from config import settings
+from graph.state import AgentDecision, AgentState
+from llm import llm_client
+from logger import logger
+from tools.fetcher import fetch_page as fetch_page_tool
+from tools.prompt_loader import load_prompt
+
+
+class FetchStrategyDecision(BaseModel):
+    """反爬专家 Agent 的 LLM 输出模型。"""
+
+    strategy: str = Field(
+        description="抓取策略：playwright / playwright_with_headers / trafilatura / give_up",
+    )
+    custom_headers: dict[str, str] | None = Field(
+        default=None,
+        description="playwright_with_headers 时提供的自定义请求头",
+    )
+    reason: str = Field(default="", description="决策理由")
+
+
+def _build_decision_record(action: str, reason: str) -> AgentDecision:
+    """构造决策记录。"""
+    return AgentDecision(
+        agent_name="anti_crawl",
+        action=action,
+        reason=reason,
+        timestamp=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    )
+
+
+def _decide_with_rules(error: str, tried_strategies: list[str]) -> FetchStrategyDecision:
+    """规则 fallback：按错误特征决策。"""
+    error_lower = error.lower()
+    # 403/401：尝试加 Header
+    if "403" in error_lower or "401" in error_lower:
+        return FetchStrategyDecision(
+            strategy="playwright_with_headers",
+            custom_headers={
+                "Referer": "",
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+            },
+            reason="规则：检测到 403/401，尝试加 Referer + 浏览器 UA",
+        )
+    # 404：放弃
+    if "404" in error_lower:
+        return FetchStrategyDecision(
+            strategy="give_up",
+            reason="规则：检测到 404，页面不存在",
+        )
+    # 已尝试过多种策略：放弃
+    if len(tried_strategies) >= 3:
+        return FetchStrategyDecision(
+            strategy="give_up",
+            reason=f"规则：已尝试 {len(tried_strategies)} 种策略均失败，放弃",
+        )
+    # 默认：放弃
+    return FetchStrategyDecision(
+        strategy="give_up",
+        reason=f"规则：未知错误，放弃 - {error[:100]}",
+    )
+
+
+def _decide_with_llm(
+    url: str,
+    last_method: str,
+    error: str,
+    tried_strategies: list[str],
+    html_snippet: str,
+) -> FetchStrategyDecision:
+    """使用 LLM 决策抓取策略。"""
+    template = load_prompt("agent_anti_crawl.jinja2")
+    prompt = template.render(
+        url=url,
+        last_method=last_method,
+        error=error,
+        tried_strategies=tried_strategies,
+        html_snippet=html_snippet[:2000],
+    )
+
+    output = llm_client.invoke_json(
+        system_prompt="你是一位专业的反爬虫策略专家，负责决策抓取失败后的下一步策略。",
+        user_prompt=prompt,
+        output_model=FetchStrategyDecision,
+    )
+    return output
+
+
+def _execute_strategy(
+    url: str,
+    decision: FetchStrategyDecision,
+) -> tuple[bool, str, str]:
+    """按决策执行抓取，返回 (是否成功, html, method)。"""
+    if decision.strategy == "give_up":
+        return False, "", "give_up"
+
+    if decision.strategy == "trafilatura":
+        # 直接用 fetcher 的 use_js=False 走三级降级（含 trafilatura 兜底）
+        result = fetch_page_tool(url, use_js=False)
+        if result.status == "success":
+            return True, result.html, result.method
+        return False, "", result.method
+
+    if decision.strategy in ("playwright", "playwright_with_headers"):
+        custom_headers = decision.custom_headers
+        result = fetch_page_tool(url, use_js=True) if not custom_headers else _fetch_with_headers(url, custom_headers)
+        if result.status == "success":
+            return True, result.html, result.method
+        return False, "", result.method
+
+    return False, "", "unknown_strategy"
+
+
+def _fetch_with_headers(url: str, custom_headers: dict[str, str]):
+    """使用自定义 Header 调用 fetcher（绕过便捷函数的限制）。"""
+    from tools.fetcher import fetcher
+    # Referer 需要从 URL 推导根域名
+    if "Referer" in custom_headers and not custom_headers["Referer"]:
+        from urllib.parse import urlparse
+        parsed = urlparse(url)
+        custom_headers["Referer"] = f"{parsed.scheme}://{parsed.netloc}/"
+    return fetcher.fetch(url, use_js=True, retry=1, custom_headers=custom_headers)
+
+
+def anti_crawl_agent_node(state: AgentState) -> dict:
+    """LangGraph Node：反爬专家 Agent。
+
+    输入：state.current_page（含 fetch_failed / error_msg / fetch_method）
+    输出：state.current_page（更新 html_content 或标记放弃）, state.agent_decisions
+    """
+    # 总开关关闭时不介入（由条件边保证，此处兜底）
+    if not settings.agents_enabled or not settings.anti_crawl_agent_enabled:
+        return {}
+
+    current_page = state.get("current_page", {})
+    url = current_page.get("url", "") or state.get("current_url", "")
+    if not url:
+        return {}
+
+    error = current_page.get("error_msg", "") or current_page.get("fetch_error", "")
+    last_method = current_page.get("fetch_method", "unknown")
+    html_snippet = current_page.get("html_content", "")[:2000]
+
+    # 已尝试的策略列表：从 current_page 累积读取（P2-3：替代硬编码）
+    # fetch_page 失败时初始化为 [fetch_method]，本节点每次重试后追加新方法
+    tried_strategies = list(current_page.get("tried_strategies", []))
+    if not tried_strategies and last_method and last_method != "unknown":
+        tried_strategies = [last_method]
+    retry_count = current_page.get("retry_count", 0)
+
+    logger.info("反爬专家 Agent 介入: {} (上次方法: {}, 重试: {})", url, last_method, retry_count)
+
+    # LLM 调用上限保护
+    llm_count = state.get("llm_call_count", 0)
+    max_retries = settings.anti_crawl_max_retries
+
+    # 超过重试上限：直接放弃
+    if retry_count >= max_retries:
+        logger.warning("反爬专家 Agent：重试次数 {} ≥ 上限 {}，放弃", retry_count, max_retries)
+        decision = FetchStrategyDecision(
+            strategy="give_up",
+            reason=f"重试次数 {retry_count} 达上限 {max_retries}，放弃",
+        )
+    elif llm_count >= settings.agents_max_llm_calls_per_page:
+        logger.warning("反爬专家 Agent：LLM 调用达全局上限 {}，回退规则", llm_count)
+        decision = _decide_with_rules(error, tried_strategies)
+    elif not settings.llm_api_key:
+        decision = _decide_with_rules(error, tried_strategies)
+    else:
+        try:
+            decision = _decide_with_llm(url, last_method, error, tried_strategies, html_snippet)
+            logger.info("反爬专家 Agent 决策: {} - {}", decision.strategy, decision.reason)
+        except Exception as e:
+            logger.warning("反爬专家 Agent LLM 失败，回退规则: {}", e)
+            decision = _decide_with_rules(error, tried_strategies)
+
+    # 执行决策
+    success, html, method = _execute_strategy(url, decision)
+
+    # 追加决策记录
+    decision_record = _build_decision_record(decision.strategy, decision.reason)
+    agent_decisions = list(state.get("agent_decisions", []))
+    agent_decisions.append(decision_record)
+
+    # 累积本次尝试的方法到 tried_strategies（去重，P2-3）
+    if method and method not in tried_strategies:
+        tried_strategies.append(method)
+
+    if success:
+        logger.info("反爬专家 Agent 重试成功: {} (方法: {})", url, method)
+        # 更新 current_page，清除失败标记
+        updated_page = dict(current_page)
+        updated_page["html_content"] = html
+        updated_page["fetch_failed"] = False
+        updated_page["fetch_method"] = method
+        updated_page["error_msg"] = ""
+        updated_page["retry_count"] = retry_count + 1
+        updated_page["tried_strategies"] = tried_strategies
+        return {
+            "current_page": updated_page,
+            "agent_decisions": agent_decisions,
+            "llm_call_count": llm_count + 1,
+        }
+
+    # 放弃：标记为已处理，进入下一个 URL
+    logger.warning("反爬专家 Agent 放弃: {} (策略: {})", url, decision.strategy)
+    from models.db import db
+    db.add_or_update_page(
+        url=url,
+        task_id=state.get("task_id", ""),
+        status="failed",
+        error_msg=f"反爬专家放弃: {decision.reason}",
+    )
+
+    # 标记为已处理，清空 current_url 让 fetch_router 走 summary/下一个
+    processed_urls = set(state.get("processed_urls", []))
+    processed_urls.add(url)
+
+    updated_page = dict(current_page)
+    updated_page["fetch_failed"] = False  # 清除标记，避免重复介入
+    updated_page["html_content"] = ""
+    updated_page["retry_count"] = retry_count + 1
+    updated_page["tried_strategies"] = tried_strategies
+
+    return {
+        "current_url": "",
+        "current_page": updated_page,
+        "processed_urls": list(processed_urls),
+        "agent_decisions": agent_decisions,
+        "llm_call_count": llm_count + 1,
+    }

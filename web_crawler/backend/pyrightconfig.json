@@ -1,0 +1,18 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/pyright/main/main/config/schema.json",
+  "_comment": "pyright 配置（P2 阶段，目前仅做记录与本地检查，暂不进 CI 门禁）",
+  "include": ["api", "graph", "models", "services", "tools", "config.py", "main.py", "llm.py"],
+  "exclude": ["tests", "venv", "**/__pycache__", ".pytest_cache"],
+  "typeCheckingMode": "basic",
+  "reportMissingImports": "warning",
+  "reportMissingTypeStubs": "none",
+  "reportUnknownMemberType": "none",
+  "reportUnknownArgumentType": "none",
+  "reportUnknownVariableType": "none",
+  "reportUnknownParameterType": "none",
+  "reportPrivateImportUsage": "none",
+  "reportMissingModuleSource": "warning",
+  "pythonVersion": "3.11",
+  "venvPath": ".",
+  "venv": "venv"
+}

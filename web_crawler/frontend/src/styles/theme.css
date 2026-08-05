@@ -1,0 +1,87 @@
+:root {
+  /* 品牌色：企业归档场景，稳重深蓝 + 辅助金 */
+  --color-primary: #1a3a6c;
+  --color-primary-light: #2a4a7c;
+  --color-accent: #c9a96e;
+  --color-accent-light: #d9b97e;
+
+  /* 功能色 */
+  --color-success: #67c23a;
+  --color-warning: #e6a23c;
+  --color-danger: #f56c6c;
+  --color-info: #909399;
+
+  /* 中性色 */
+  --color-bg: #f5f7fa;
+  --color-bg-white: #ffffff;
+  --color-text: #303133;
+  --color-text-secondary: #606266;
+  --color-text-placeholder: #a8abb2;
+  --color-border: #e4e7ed;
+
+  /* 圆角与阴影 */
+  --radius-base: 8px;
+  --radius-sm: 4px;
+  --shadow-card: 0 2px 8px rgba(0, 0, 0, 0.06);
+  --shadow-hover: 0 4px 16px rgba(0, 0, 0, 0.1);
+
+  /* 间距 */
+  --space-xl: 24px;
+  --space-lg: 16px;
+  --space-md: 12px;
+  --space-sm: 8px;
+
+  /* 字体 */
+  --font-sans: "Inter", "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Consolas", "Monaco", "Courier New", monospace;
+}
+
+/* Element Plus 主题覆盖 */
+html,
+body,
+#app {
+  font-family: var(--font-sans);
+  color: var(--color-text);
+  background-color: var(--color-bg);
+}
+
+.el-button--primary {
+  --el-button-bg-color: var(--color-primary);
+  --el-button-border-color: var(--color-primary);
+  --el-button-hover-bg-color: var(--color-primary-light);
+  --el-button-hover-border-color: var(--color-primary-light);
+}
+
+.el-menu--horizontal .el-menu-item.is-active {
+  color: var(--color-primary) !important;
+  border-bottom-color: var(--color-primary) !important;
+}
+
+.el-progress-bar__inner {
+  background-color: var(--color-primary);
+}
+
+.el-tag--primary {
+  --el-tag-bg-color: rgba(26, 58, 108, 0.1);
+  --el-tag-border-color: rgba(26, 58, 108, 0.2);
+  --el-tag-text-color: var(--color-primary);
+}
+
+/* 通用卡片 */
+.crawler-card {
+  background: var(--color-bg-white);
+  border-radius: var(--radius-base);
+  box-shadow: var(--shadow-card);
+  padding: var(--space-lg);
+}
+
+/* 页面切换淡入动画 */
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.2s ease;
+}
+
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
