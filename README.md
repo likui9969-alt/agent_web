@@ -37,6 +37,7 @@ agent-页面抓取web/
 ├── web_crawler/
 │   ├── backend/              # FastAPI + LangGraph 后端
 │   │   ├── main.py           # 服务入口
+│   │   ├── mcp_server.py     # MCP Server（crawl_site / extract_content / query_archive）
 │   │   ├── config.yaml       # 全局配置
 │   │   ├── config.py         # 配置加载（支持环境变量注入）
 │   │   ├── .env.example      # 环境变量模板
@@ -263,16 +264,7 @@ python main.py --port 8001
 ```powershell
 cd web_crawler/backend
 .venv\Scripts\activate
-python tests/test_m1.py
-python tests/test_m2.py
-python tests/test_m3.py
-python tests/test_m4.py
-python tests/test_m5.py
-python tests/test_m6.py
-python tests/test_m7.py
-python tests/test_m8.py
-python tests/test_m9_utils.py
-python tests/test_m9_integration.py
+python -m pytest -q
 ```
 
 ### 前端测试
@@ -281,6 +273,35 @@ python tests/test_m9_integration.py
 cd web_crawler/frontend
 node ./node_modules/vitest/vitest.mjs run
 ```
+
+## 作为 MCP Server 使用
+
+本项目把抓取 / 提取 / 归档能力封装为 MCP Server（Model Context Protocol），可供 Claude 等外部 Agent 直接调用。
+
+### 暴露的 3 个工具
+
+| 工具 | 作用 |
+|------|------|
+| `crawl_site` | 启动一个官网抓取任务，可阻塞等待完成并返回归档页面列表 |
+| `extract_content` | 对给定 HTML 提取结构化正文（标题 / 日期 / 内容块），不重跑全图 |
+| `query_archive` | 查询已归档的页面记录（按公司 / 状态筛选） |
+
+### 启动
+
+```powershell
+cd web_crawler/backend
+.venv\Scripts\activate
+python mcp_server.py              # stdio 模式（默认）
+python mcp_server.py --http       # HTTP SSE 模式，监听 8001
+```
+
+### 在 Claude Code 中接入
+
+```bash
+claude mcp add website-crawler -- python mcp_server.py
+```
+
+之后即可在对话中让 Claude 直接调用这三个工具完成「抓取某官网并归档」「提取某段 HTML 正文」「查询已归档页面」等操作。
 
 ## 安全
 
