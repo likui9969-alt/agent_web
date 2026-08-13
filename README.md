@@ -10,7 +10,7 @@
 - 图片/视频保留原始绝对 URL，不下载到本地。
 - 输出文件按面包屑层级归档，并写入 SQLite 数据库。
 - 提供 Vue 3 前端操作界面：启动任务、查看进度、浏览页面记录、下载文件。
-- 多智能体协作：站点架构 Agent、反爬专家 Agent、内容质量 Agent。
+- 基于 LangGraph 的 20 节点抓取流水线，三个关键决策点（站点架构 / 反爬 / 内容质量）由 LLM Agent 承担，LLM 不可用时**受控降级到规则兜底**，保证流水线始终可完成。
 
 ## 技术栈
 
@@ -179,7 +179,7 @@ limits:
   max_pagination_pages: 1         # 非新闻分页列表默认只取 1 页
   max_workers: 4                  # 后台任务线程池最大并发数
 
-# 多智能体配置
+# LLM 决策节点（Agent）配置
 agents:
   enabled: true                   # 总开关，false 时回退到原逻辑
   max_llm_calls_per_page: 5       # 单页 LLM 调用全局上限
@@ -317,5 +317,5 @@ node ./node_modules/vitest/vitest.mjs run
 | M5 | 存储与验证 | ✅ |
 | M6 | LangGraph 全图集成 | ✅ |
 | M7 | FastAPI 接口层 | ✅ |
-| M8 | 多智能体协作 | ✅ |
+| M8 | 受控降级的 Agent 决策节点 | ✅ |
 | M9 | 测试与调优 | ✅ |
