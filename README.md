@@ -2,6 +2,10 @@
 
 > 基于 LangGraph + FastAPI + Vue 3 的企业官网内容标准化归档工具。
 
+## 演示
+
+> 演示视频待录制：`docker compose up` → 输入官网 URL → 查看进度/日志（含 Agent 决策来源）→ 浏览归档 HTML。
+
 ## 功能概述
 
 - 输入企业官网 URL，自动发现站内有效页面。

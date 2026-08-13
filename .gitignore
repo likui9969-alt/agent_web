@@ -137,6 +137,9 @@ backend/output/
 web_crawler/backend/output/
 web_crawler/backend/updated_test_dir/
 
+# Docker 持久化数据目录（docker-compose 挂载 output/logs/crawler.db）
+data/
+
 # ═══════════════════════════════════════════════════════════
 # 测试产物 / 临时测试脚本
 # ═══════════════════════════════════════════════════════════
