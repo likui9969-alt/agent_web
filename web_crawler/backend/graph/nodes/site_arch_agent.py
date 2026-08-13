@@ -44,12 +44,13 @@ class SiteArchDecision(BaseModel):
     reason: str = Field(default="", description="决策理由")
 
 
-def _build_decision_record(action: str, reason: str) -> AgentDecision:
+def _build_decision_record(action: str, reason: str, source: str) -> AgentDecision:
     """构造决策记录。"""
     return AgentDecision(
         agent_name="site_arch",
         action=action,
         reason=reason,
+        source=source,
         timestamp=datetime.now(timezone.utc).isoformat(timespec="seconds"),
     )
 
@@ -183,7 +184,8 @@ def site_arch_agent_node(state: AgentState) -> dict:
         )
 
     # 追加决策记录
-    decision_record = _build_decision_record(decision.action, decision.reason)
+    decision_source = "llm_json" if llm_was_called else "rule_fallback"
+    decision_record = _build_decision_record(decision.action, decision.reason, decision_source)
     agent_decisions = list(state.get("agent_decisions", []))
     agent_decisions.append(decision_record)
 

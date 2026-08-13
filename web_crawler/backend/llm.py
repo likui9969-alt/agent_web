@@ -155,6 +155,60 @@ class LLMClient:
 
         raise RuntimeError(f"JSON 输出解析在 {max_retries} 次重试后失败: {last_error}")
 
+    def invoke_tools(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        tools: list[Any],
+        max_retries: int = 2,
+    ) -> list[dict[str, Any]]:
+        """让 LLM 自主调用工具，返回 tool_call 列表。
+
+        使用 ChatOpenAI.bind_tools 让模型直接产出工具调用。若模型未调用任何
+        工具（直接回答或拒绝），返回空列表，由调用方决定降级策略。
+
+        Args:
+            system_prompt: 系统提示词。
+            user_prompt: 用户提示词。
+            tools: LangChain BaseTool 列表（@tool 装饰器产出的工具）。
+            max_retries: 调用失败时的重试次数。
+
+        Returns:
+            list[dict]，每个元素形如
+                {"name": "retry_with_headers", "args": {...}}
+            模型未调用工具时返回空列表。
+        """
+        if not self.api_key:
+            raise RuntimeError("未配置 LLM API key，无法调用 LLM")
+
+        client = self._ensure_client()
+        model_with_tools = client.bind_tools(tools)
+
+        last_error: Exception | None = None
+        for attempt in range(1, max_retries + 1):
+            try:
+                response = model_with_tools.invoke(
+                    [
+                        SystemMessage(content=system_prompt),
+                        HumanMessage(content=user_prompt),
+                    ]
+                )
+                tool_calls = getattr(response, "tool_calls", None) or []
+                if not tool_calls:
+                    return []
+                return [
+                    {
+                        "name": tc["name"],
+                        "args": tc.get("args", {}),
+                    }
+                    for tc in tool_calls
+                ]
+            except Exception as e:
+                last_error = e
+                logger.warning("Tool calling 调用失败，第 {} 次重试: {}", attempt, e)
+
+        raise RuntimeError(f"Tool calling 在 {max_retries} 次重试后仍然失败: {last_error}")
+
     def invoke_kv(
         self,
         system_prompt: str | None,

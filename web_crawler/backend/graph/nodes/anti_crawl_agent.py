@@ -3,15 +3,17 @@
 职责：
 1. 在 fetch_page 抓取失败（三级降级 + 两层 JS 重试均失败）后介入；
 2. 分析失败原因（HTTP 状态码、错误信息、HTML 片段）；
-3. 调 LLM 决策下一步策略（playwright_with_headers / trafilatura / give_up）；
-4. 按决策重试抓取，成功则更新 current_page，失败则放弃进入下一个 URL。
+3. 通过 tool calling 让 LLM 自主选择抓取策略（重试 / 切换渲染 / 放弃）；
+4. 按工具调用执行重试，成功则更新 current_page，失败则放弃进入下一个 URL。
 
 接入位置：fetch_page → (失败) → anti_crawl_agent → (成功) check_wechat / (放弃) fetch_page
 
-设计要点：
+设计要点（受控降级的三级决策链）：
 - 仅在 fetch_page 失败时介入（通过条件边路由）；
-- LLM 失败时回退到 give_up（不无限重试）；
-- 决策写入 state.agent_decisions 供前端展示；
+- ① 主路径：LLM 通过 tool calling 自主调用 retry_with_headers / switch_rendering_strategy / give_up；
+- ② 降级一：tool calling 不可用时回退到结构化输出（invoke_json），向后兼容；
+- ③ 降级二：LLM 完全不可用时回退到规则决策（_decide_with_rules），保证流水线始终可完成；
+- 决策写入 state.agent_decisions，source 字段标记 llm_tool_call / llm_json / rule_fallback 供前端展示；
 - 受 agents.max_llm_calls_per_page 全局上限保护。
 """
 
@@ -19,6 +21,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from langchain_core.tools import tool
 from pydantic import BaseModel, Field
 
 from config import settings
@@ -30,7 +33,7 @@ from tools.prompt_loader import load_prompt
 
 
 class FetchStrategyDecision(BaseModel):
-    """反爬专家 Agent 的 LLM 输出模型。"""
+    """反爬专家 Agent 的 LLM 输出模型（结构化输出降级路径使用）。"""
 
     strategy: str = Field(
         description="抓取策略：playwright / playwright_with_headers / trafilatura / give_up",
@@ -42,12 +45,59 @@ class FetchStrategyDecision(BaseModel):
     reason: str = Field(default="", description="决策理由")
 
 
-def _build_decision_record(action: str, reason: str) -> AgentDecision:
+# 工具函数共享的上下文：当前 URL、抓取结果（成功时含 html/method）。
+# LangChain @tool 不捕获闭包，故用模块级 dict 传递本次调用的状态。
+_tool_ctx: dict = {
+    "url": "",
+    "result": None,      # (success: bool, html: str, method: str)
+    "give_up_reason": "",
+}
+
+
+@tool
+def retry_with_headers(headers: dict[str, str]) -> str:
+    """加自定义请求头后重新抓取当前页面（适用于 403/401 被 UA/Referer 拦截的场景）。"""
+    url = _tool_ctx["url"]
+    result = _fetch_with_headers(url, headers)
+    if result.status == "success":
+        _tool_ctx["result"] = (True, result.html, result.method)
+        return f"SUCCESS:{result.method}"
+    _tool_ctx["result"] = (False, "", result.method)
+    return f"FAILED:{result.method}"
+
+
+@tool
+def switch_rendering_strategy(strategy: str) -> str:
+    """切换渲染策略重新抓取当前页面。strategy 取 playwright（JS 渲染）或 trafilatura（正文提取）。"""
+    url = _tool_ctx["url"]
+    use_js = strategy == "playwright"
+    result = fetch_page_tool(url, use_js=use_js)
+    if result.status == "success":
+        _tool_ctx["result"] = (True, result.html, result.method)
+        return f"SUCCESS:{result.method}"
+    _tool_ctx["result"] = (False, "", result.method)
+    return f"FAILED:{result.method}"
+
+
+@tool
+def give_up(reason: str) -> str:
+    """放弃当前页面，标记为处理失败，进入下一个 URL。"""
+    _tool_ctx["give_up_reason"] = reason
+    _tool_ctx["result"] = (False, "", "give_up")
+    return "GIVE_UP"
+
+
+_ANTI_CRAWL_TOOLS = [retry_with_headers, switch_rendering_strategy, give_up]
+_ANTI_CRAWL_TOOLS_BY_NAME = {t.name: t for t in _ANTI_CRAWL_TOOLS}
+
+
+def _build_decision_record(action: str, reason: str, source: str) -> AgentDecision:
     """构造决策记录。"""
     return AgentDecision(
         agent_name="anti_crawl",
         action=action,
         reason=reason,
+        source=source,
         timestamp=datetime.now(timezone.utc).isoformat(timespec="seconds"),
     )
 
@@ -91,7 +141,7 @@ def _decide_with_llm(
     tried_strategies: list[str],
     html_snippet: str,
 ) -> FetchStrategyDecision:
-    """使用 LLM 决策抓取策略。"""
+    """降级一：使用 LLM 结构化输出决策抓取策略。"""
     template = load_prompt("agent_anti_crawl.jinja2")
     prompt = template.render(
         url=url,
@@ -109,11 +159,78 @@ def _decide_with_llm(
     return output
 
 
+def _decide_with_llm_tools(
+    url: str,
+    last_method: str,
+    error: str,
+    tried_strategies: list[str],
+    html_snippet: str,
+) -> FetchStrategyDecision | None:
+    """主路径：通过 tool calling 让 LLM 自主调用工具并执行。
+
+    返回规范化后的 FetchStrategyDecision；LLM 未调用任何工具或返回空列表时返回 None，
+        由调用方继续降级到结构化输出 / 规则兜底。
+    工具调用会在本函数内真实执行抓取，成功结果写入 _tool_ctx["result"]。
+    """
+    template = load_prompt("agent_anti_crawl.jinja2")
+    prompt = template.render(
+        url=url,
+        last_method=last_method,
+        error=error,
+        tried_strategies=tried_strategies,
+        html_snippet=html_snippet[:2000],
+    )
+
+    _tool_ctx["url"] = url
+    _tool_ctx["result"] = None
+    _tool_ctx["give_up_reason"] = ""
+
+    tool_calls = llm_client.invoke_tools(
+        system_prompt="你是一位专业的反爬虫策略专家，请通过调用工具来决策抓取失败后的下一步策略。",
+        user_prompt=prompt,
+        tools=_ANTI_CRAWL_TOOLS,
+    )
+    if not tool_calls:
+        return None
+
+    call = tool_calls[0]
+    name = call["name"]
+    args = call.get("args", {})
+
+    tool_fn = _ANTI_CRAWL_TOOLS_BY_NAME.get(name)
+    if tool_fn is None:
+        logger.warning("反爬专家 Agent：LLM 调用了未注册工具 {}", name)
+        return None
+    tool_fn.invoke(args)
+
+    if name == "give_up":
+        reason = _tool_ctx.get("give_up_reason") or "LLM 决定放弃"
+        return FetchStrategyDecision(strategy="give_up", reason=reason)
+
+    if name == "switch_rendering_strategy":
+        strategy = args.get("strategy", "playwright")
+        if strategy not in ("playwright", "trafilatura"):
+            strategy = "playwright"
+        return FetchStrategyDecision(
+            strategy=strategy,
+            reason=f"LLM 切换渲染策略: {strategy}",
+        )
+
+    if name == "retry_with_headers":
+        return FetchStrategyDecision(
+            strategy="playwright_with_headers",
+            custom_headers=args.get("headers") or {},
+            reason="LLM 选择加自定义请求头重试",
+        )
+
+    return None
+
+
 def _execute_strategy(
     url: str,
     decision: FetchStrategyDecision,
 ) -> tuple[bool, str, str]:
-    """按决策执行抓取，返回 (是否成功, html, method)。"""
+    """按决策执行抓取，返回 (是否成功, html, method)。供结构化输出 / 规则路径使用。"""
     if decision.strategy == "give_up":
         return False, "", "give_up"
 
@@ -177,6 +294,10 @@ def anti_crawl_agent_node(state: AgentState) -> dict:
     llm_count = state.get("llm_call_count", 0)
     max_retries = settings.anti_crawl_max_retries
 
+    decision: FetchStrategyDecision | None = None
+    decision_source = "rule_fallback"
+    llm_calls_used = 0
+
     # 超过重试上限：直接放弃
     if retry_count >= max_retries:
         logger.warning("反爬专家 Agent：重试次数 {} ≥ 上限 {}，放弃", retry_count, max_retries)
@@ -190,18 +311,42 @@ def anti_crawl_agent_node(state: AgentState) -> dict:
     elif not settings.llm_api_key:
         decision = _decide_with_rules(error, tried_strategies)
     else:
+        # ① 主路径：tool calling
         try:
-            decision = _decide_with_llm(url, last_method, error, tried_strategies, html_snippet)
-            logger.info("反爬专家 Agent 决策: {} - {}", decision.strategy, decision.reason)
+            tool_decision = _decide_with_llm_tools(url, last_method, error, tried_strategies, html_snippet)
+            llm_calls_used += 1
+            if tool_decision is not None:
+                decision = tool_decision
+                decision_source = "llm_tool_call"
+                logger.info("反爬专家 Agent tool calling 决策: {} - {}", decision.strategy, decision.reason)
         except Exception as e:
-            logger.warning("反爬专家 Agent LLM 失败，回退规则: {}", e)
-            decision = _decide_with_rules(error, tried_strategies)
+            logger.warning("反爬专家 Agent tool calling 失败: {}", e)
 
-    # 执行决策
-    success, html, method = _execute_strategy(url, decision)
+        # ② 降级一：结构化输出
+        if decision is None:
+            try:
+                decision = _decide_with_llm(url, last_method, error, tried_strategies, html_snippet)
+                llm_calls_used += 1
+                decision_source = "llm_json"
+                logger.info("反爬专家 Agent 结构化输出决策: {} - {}", decision.strategy, decision.reason)
+            except Exception as e:
+                logger.warning("反爬专家 Agent LLM 结构化输出失败，回退规则: {}", e)
+
+        # ③ 降级二：规则兜底
+        if decision is None:
+            decision = _decide_with_rules(error, tried_strategies)
+            decision_source = "rule_fallback"
+            logger.info("反爬专家 Agent 规则兜底决策: {} - {}", decision.strategy, decision.reason)
+
+    # 执行决策（tool calling 路径已在 _decide_with_llm_tools 内真实抓取，直接读结果）
+    if decision_source == "llm_tool_call":
+        result = _tool_ctx.get("result")
+        success, html, method = result if result else (False, "", decision.strategy)
+    else:
+        success, html, method = _execute_strategy(url, decision)
 
     # 追加决策记录
-    decision_record = _build_decision_record(decision.strategy, decision.reason)
+    decision_record = _build_decision_record(decision.strategy, decision.reason, decision_source)
     agent_decisions = list(state.get("agent_decisions", []))
     agent_decisions.append(decision_record)
 
@@ -222,7 +367,7 @@ def anti_crawl_agent_node(state: AgentState) -> dict:
         return {
             "current_page": updated_page,
             "agent_decisions": agent_decisions,
-            "llm_call_count": llm_count + 1,
+            "llm_call_count": llm_count + llm_calls_used,
         }
 
     # 放弃：标记为已处理，进入下一个 URL
@@ -250,5 +395,5 @@ def anti_crawl_agent_node(state: AgentState) -> dict:
         "current_page": updated_page,
         "processed_urls": list(processed_urls),
         "agent_decisions": agent_decisions,
-        "llm_call_count": llm_count + 1,
+        "llm_call_count": llm_count + llm_calls_used,
     }

@@ -46,12 +46,13 @@ class QualityDecision(BaseModel):
     reason: str = Field(default="", description="决策理由")
 
 
-def _build_decision_record(action: str, reason: str) -> AgentDecision:
+def _build_decision_record(action: str, reason: str, source: str) -> AgentDecision:
     """构造决策记录。"""
     return AgentDecision(
         agent_name="quality",
         action=action,
         reason=reason,
+        source=source,
         timestamp=datetime.now(timezone.utc).isoformat(timespec="seconds"),
     )
 
@@ -180,6 +181,7 @@ def content_quality_agent_node(state: AgentState) -> dict:
 
     # LLM 调用上限保护
     llm_count = state.get("llm_call_count", 0)
+    llm_was_called = False
 
     if llm_count >= settings.agents_max_llm_calls_per_page:
         logger.warning("内容质量 Agent：LLM 调用达全局上限 {}，回退规则", llm_count)
@@ -209,13 +211,15 @@ def content_quality_agent_node(state: AgentState) -> dict:
                 original_summary, generated_summary,
                 text_missing, image_missing, video_missing,
             )
+            llm_was_called = True
             logger.info("内容质量 Agent 决策: {} - {}", decision.action, decision.reason)
         except Exception as e:
             logger.warning("内容质量 Agent LLM 失败，回退规则: {}", e)
             decision = _decide_with_rules(current_errors, retry_count)
 
     # 追加决策记录
-    decision_record = _build_decision_record(decision.action, decision.reason)
+    decision_source = "llm_json" if llm_was_called else "rule_fallback"
+    decision_record = _build_decision_record(decision.action, decision.reason, decision_source)
     agent_decisions = list(state.get("agent_decisions", []))
     agent_decisions.append(decision_record)
 

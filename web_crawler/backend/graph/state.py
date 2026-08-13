@@ -71,6 +71,7 @@ class AgentDecision(TypedDict):
     agent_name: str        # "site_arch" | "fetch" | "quality"
     action: str            # 决策动作（如 deepen / playwright / accept / retry_extract）
     reason: str            # 决策理由
+    source: str            # 决策来源：llm_tool_call（LLM 工具调用）| llm_json（结构化输出）| rule_fallback（规则兜底）
     timestamp: str         # ISO 格式时间戳
 
 

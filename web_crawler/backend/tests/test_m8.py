@@ -168,16 +168,17 @@ def test_anti_crawl_give_up():
     # Mock fetch_page_tool 返回失败（确保 give_up 后不重试）
     with patch("graph.nodes.anti_crawl_agent.fetch_page_tool") as _mock_fetch, \
          patch("graph.nodes.anti_crawl_agent.llm_client") as mock_llm:
-        mock_llm.invoke_json.return_value = FetchStrategyDecision(
-            strategy="give_up",
-            reason="404 页面不存在",
-        )
+        # tool calling 路径返回 give_up 工具调用
+        mock_llm.invoke_tools.return_value = [
+            {"name": "give_up", "args": {"reason": "404 页面不存在"}}
+        ]
         result = anti_crawl_agent_node(state)
 
     assert result["current_url"] == "", "放弃后 current_url 应清空"
     assert "http://example.com/failed" in result["processed_urls"], "失败 URL 应加入 processed_urls"
     assert len(result["agent_decisions"]) == 1
     assert result["agent_decisions"][0]["action"] == "give_up"
+    assert result["agent_decisions"][0]["source"] == "llm_tool_call"
     print("✅ anti_crawl_agent give_up 放弃并标记已处理")
 
 
@@ -197,6 +198,8 @@ def test_anti_crawl_llm_fallback():
     settings._config.setdefault("llm", {})["api_key"] = "fake-key"
 
     with patch("graph.nodes.anti_crawl_agent.llm_client") as mock_llm:
+        # tool calling 返回空列表（LLM 未调用工具），结构化输出抛异常 → 回退规则
+        mock_llm.invoke_tools.return_value = []
         mock_llm.invoke_json.side_effect = RuntimeError("LLM 不可用")
         # 规则会返回 give_up（因为 403 会尝试 playwright_with_headers，但 mock fetch 会失败）
         with patch("graph.nodes.anti_crawl_agent._execute_strategy") as mock_exec:
@@ -204,6 +207,7 @@ def test_anti_crawl_llm_fallback():
             result = anti_crawl_agent_node(state)
 
     assert result["current_url"] == "", "回退规则后应放弃"
+    assert result["agent_decisions"][0]["source"] == "rule_fallback", "决策来源应为规则兜底"
     print("✅ anti_crawl_agent LLM 失败时回退规则")
 
 
@@ -224,6 +228,8 @@ def test_anti_crawl_retry_success():
 
     with patch("graph.nodes.anti_crawl_agent.llm_client") as mock_llm, \
          patch("graph.nodes.anti_crawl_agent._execute_strategy") as mock_exec:
+        # tool calling 返回空列表 → 降级到结构化输出路径（llm_json）
+        mock_llm.invoke_tools.return_value = []
         mock_llm.invoke_json.return_value = FetchStrategyDecision(
             strategy="playwright_with_headers",
             custom_headers={"Referer": "http://example.com/"},
@@ -234,7 +240,73 @@ def test_anti_crawl_retry_success():
 
     assert result["current_page"]["html_content"] == "<html><body>成功</body></html>"
     assert result["current_page"]["fetch_failed"] is False
+    assert result["agent_decisions"][0]["source"] == "llm_json"
     print("✅ anti_crawl_agent 重试成功更新内容")
+
+
+def test_anti_crawl_tool_call_retry_with_headers():
+    """tool calling 主路径：LLM 调用 retry_with_headers 且抓取成功。"""
+    state = build_initial_state("test-task", "http://example.com", "测试公司")
+    state["current_page"] = {
+        "url": "http://example.com/forbidden",
+        "fetch_failed": True,
+        "fetch_method": "httpx",
+        "error_msg": "403 Forbidden",
+        "retry_count": 0,
+    }
+
+    settings._config.setdefault("agents", {})["enabled"] = True
+    settings._config["agents"].setdefault("anti_crawl_agent", {})["enabled"] = True
+    settings._config.setdefault("llm", {})["api_key"] = "fake-key"
+
+    with patch("graph.nodes.anti_crawl_agent.llm_client") as mock_llm, \
+         patch("graph.nodes.anti_crawl_agent._fetch_with_headers") as mock_fetch:
+        # LLM 返回 retry_with_headers 工具调用，工具内部真实抓取成功
+        mock_llm.invoke_tools.return_value = [
+            {"name": "retry_with_headers", "args": {"headers": {"User-Agent": "Mozilla/5.0"}}}
+        ]
+        mock_fetch.return_value.status = "success"
+        mock_fetch.return_value.html = "<html><body>带 Header 成功</body></html>"
+        mock_fetch.return_value.method = "playwright"
+        result = anti_crawl_agent_node(state)
+
+    assert result["current_page"]["html_content"] == "<html><body>带 Header 成功</body></html>"
+    assert result["current_page"]["fetch_failed"] is False
+    assert result["current_page"]["fetch_method"] == "playwright"
+    assert result["agent_decisions"][0]["source"] == "llm_tool_call"
+    assert result["agent_decisions"][0]["action"] == "playwright_with_headers"
+    print("✅ anti_crawl_agent tool calling: retry_with_headers 成功")
+
+
+def test_anti_crawl_tool_call_switch_strategy():
+    """tool calling 主路径：LLM 调用 switch_rendering_strategy 且抓取成功。"""
+    state = build_initial_state("test-task", "http://example.com", "测试公司")
+    state["current_page"] = {
+        "url": "http://example.com/spa",
+        "fetch_failed": True,
+        "fetch_method": "httpx",
+        "error_msg": "timeout",
+        "retry_count": 0,
+    }
+
+    settings._config.setdefault("agents", {})["enabled"] = True
+    settings._config["agents"].setdefault("anti_crawl_agent", {})["enabled"] = True
+    settings._config.setdefault("llm", {})["api_key"] = "fake-key"
+
+    with patch("graph.nodes.anti_crawl_agent.llm_client") as mock_llm, \
+         patch("graph.nodes.anti_crawl_agent.fetch_page_tool") as mock_fetch:
+        mock_llm.invoke_tools.return_value = [
+            {"name": "switch_rendering_strategy", "args": {"strategy": "playwright"}}
+        ]
+        mock_fetch.return_value.status = "success"
+        mock_fetch.return_value.html = "<html><body>SPA 渲染成功</body></html>"
+        mock_fetch.return_value.method = "playwright"
+        result = anti_crawl_agent_node(state)
+
+    assert result["current_page"]["html_content"] == "<html><body>SPA 渲染成功</body></html>"
+    assert result["agent_decisions"][0]["source"] == "llm_tool_call"
+    assert result["agent_decisions"][0]["action"] == "playwright"
+    print("✅ anti_crawl_agent tool calling: switch_rendering_strategy 成功")
 
 
 # ──────────────────────────────────────────────────────────────────────────
