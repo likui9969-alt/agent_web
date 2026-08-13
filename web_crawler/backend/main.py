@@ -56,6 +56,16 @@ app.include_router(pages_router)
 app.include_router(files_router)
 app.include_router(config_router)
 
+# 生产环境：挂载前端构建产物（frontend/dist），实现单容器前后端一体部署
+# 开发环境（无 dist）时跳过，仍走 Vite dev server + 代理
+from pathlib import Path  # noqa: E402
+
+_frontend_dist = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+if _frontend_dist.exists():
+    from fastapi.staticfiles import StaticFiles  # noqa: E402
+
+    app.mount("/", StaticFiles(directory=str(_frontend_dist), html=True), name="frontend")
+
 
 def parse_args() -> argparse.Namespace:
     """解析命令行参数。"""

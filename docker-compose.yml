@@ -1,0 +1,20 @@
+services:
+  crawler:
+    build: .
+    image: agent-web-crawler:latest
+    container_name: web-crawler
+    ports:
+      - "8000:8000"
+    environment:
+      # 必填：DeepSeek / 兼容 OpenAI 接口的 LLM 密钥
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:?请在 .env 中设置 DEEPSEEK_API_KEY}
+      # 管理接口鉴权密钥（写操作需要），开发环境可填 dev
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-dev}
+      # 生产环境允许跨域来源（单容器前后端同源，默认无需配置）
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8000}
+    volumes:
+      # 持久化抓取归档、日志与 SQLite 数据库
+      - ./data/output:/app/backend/output
+      - ./data/logs:/app/backend/logs
+      - ./data/crawler.db:/app/backend/crawler.db
+    restart: unless-stopped

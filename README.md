@@ -139,6 +139,23 @@ npm run dev
 3. 点击"开始抓取"，跳转到任务详情页查看进度。
 4. 任务完成后，可在"页面记录"浏览结果，在"文件浏览"下载 HTML。
 
+## Docker 一键部署（推荐）
+
+多阶段 Dockerfile 构建前端并运行后端，实现单容器前后端一体部署（含 Playwright 浏览器）。
+
+```powershell
+# 1. 在仓库根目录创建 .env，填入密钥
+# DEEPSEEK_API_KEY=sk-xxx
+# ADMIN_API_KEY=dev
+
+# 2. 构建并启动（首次构建需下载依赖与 Chromium，约 5-10 分钟）
+docker compose up --build -d
+
+# 3. 访问 http://localhost:8000
+```
+
+数据持久化到仓库根目录 `data/`（`output/` 归档、`logs/` 日志、`crawler.db` 数据库），容器重建不丢失。
+
 ## 环境变量
 
 所有环境变量通过 `.env` 文件配置（位于 `web_crawler/backend/` 目录下）。

@@ -1,0 +1,16 @@
+# 构建上下文排除：避免把虚拟环境 / 依赖 / 输出目录打包进镜像
+.git
+.venv
+venv
+venv_dryrun
+venv.bak
+**/node_modules
+**/__pycache__
+*.pyc
+web_crawler/backend/output
+web_crawler/backend/logs
+web_crawler/backend/crawler.db
+web_crawler/backend/.env
+web_crawler/frontend/dist
+data
+*.log
