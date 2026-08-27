@@ -15,6 +15,8 @@ import argparse
 import json
 import os
 import uuid
+from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -31,16 +33,8 @@ from models.db import db
 # 它们依赖 langgraph/langchain（import ~8s），服务启动只加载 API 层，
 # CLI 任务内惰性加载（见 run_cli）。
 
-# FastAPI 应用实例
-app = FastAPI(
-    title="企业官网网页抓取与标准化 HTML 生成",
-    description="LangGraph 驱动的企业官网内容抓取后端 API",
-    version="0.1.0",
-)
-
-
-@app.on_event("startup")
-def _mark_interrupted_tasks() -> None:
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     """T2c：启动时将上次运行中/排队中的历史任务标记为 interrupted。
 
     不复活线程（进程已死），但保留记录可见、可强制重跑。
@@ -51,6 +45,16 @@ def _mark_interrupted_tasks() -> None:
             logger.info("已将 {} 个中断任务标记为 interrupted", count)
     except Exception as e:
         logger.warning("标记中断任务失败: {}", e)
+    yield
+
+
+# FastAPI 应用实例
+app = FastAPI(
+    title="企业官网网页抓取与标准化 HTML 生成",
+    description="LangGraph 驱动的企业官网内容抓取后端 API",
+    version="0.1.0",
+    lifespan=lifespan,
+)
 
 # CORS：默认只允许 Vue 开发服务器，生产环境通过环境变量 CORS_ORIGINS 配置
 _cors_origins_env = os.getenv("CORS_ORIGINS", "http://localhost:5173")

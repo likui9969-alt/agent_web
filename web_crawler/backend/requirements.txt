@@ -1,15 +1,20 @@
-# 依赖锁定声明（== 精确版本，2026-08-24 在 Python 3.11 重建 venv 验证通过：113 passed）
+# 依赖锁定声明（== 精确版本，2026-08-27 在 Python 3.11 验证通过：119 passed + pip check 干净）
 # 变更依赖时：先改这里并重装验证，再提交。
 # 注意：langgraph/langchain 生态版本漂移快，勿放松为 >=，否则复现环境会挂。
 # 2026-08-24 变更：pydantic 2.9.2→2.13.4、uvicorn 0.30.6→0.52.4、mcp 1.26.0→1.29.0
 # （原组合因传递依赖漂移 ResolutionImpossible）；新增 starlette 显式锁定，
 # 防止 fastmcp 安装时把 starlette 强升到 1.x 破坏 fastapi 0.115。
+# 2026-08-27 变更：fastapi 0.115.0→0.141.1、starlette 0.38.6→1.6.0。
+# 根因：fastmcp 3.4.2（client extra）与 sse-starlette 3.4.8 均要求 starlette>=1.0，
+# 与 fastapi 0.115 的 starlette<0.39 构成 ResolutionImpossible——CI 全新安装必挂
+# （本地 venv 为增量安装，冲突被掩盖）。升级 fastapi 至支持 starlette 1.x 的版本；
+# main.py 的 @app.on_event("startup") 同步迁移为 lifespan。
 
 # Web Framework
-fastapi==0.115.0
-starlette==0.38.6
+fastapi==0.141.1
+starlette==1.6.0
 uvicorn[standard]==0.52.4
-python-multipart==0.0.12
+python-multipart==0.0.32
 
 # LangGraph / LangChain（锁定已验证版本）
 langgraph==0.2.74
