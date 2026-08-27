@@ -33,6 +33,7 @@ def start_crawl(payload: StartCrawlRequest) -> TaskResponse:
         task_id = task_manager.start_task(
             user_input=payload.user_input,
             task_id=payload.task_id,
+            force_refresh=payload.force_refresh,
         )
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
@@ -79,7 +80,9 @@ def start_crawl_batch(payload: BatchStartCrawlRequest) -> BatchStartCrawlRespons
     for idx, (user_input, task_id) in enumerate(zip(payload.user_inputs, task_ids)):
         try:
             new_task_id = task_manager.start_task(
-                user_input=user_input, task_id=task_id
+                user_input=user_input,
+                task_id=task_id,
+                force_refresh=payload.force_refresh,
             )
             status = task_manager.get_status(new_task_id)
             accepted.append(

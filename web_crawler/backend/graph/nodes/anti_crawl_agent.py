@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import contextvars
 from datetime import datetime, timezone
 
 from langchain_core.tools import tool
@@ -46,44 +47,53 @@ class FetchStrategyDecision(BaseModel):
 
 
 # 工具函数共享的上下文：当前 URL、抓取结果（成功时含 html/method）。
-# LangChain @tool 不捕获闭包，故用模块级 dict 传递本次调用的状态。
-_tool_ctx: dict = {
-    "url": "",
-    "result": None,      # (success: bool, html: str, method: str)
-    "give_up_reason": "",
-}
+# LangChain @tool 不捕获闭包，故用 ContextVar 传递本次调用的状态。
+# 用 contextvars 而非模块级 dict：TaskManager 线程池并发跑多个抓取任务时，
+# executor.submit 会为每个任务复制上下文副本，同任务内写读共享、跨任务隔离，
+# 避免并发任务互相覆盖 url/result（修复跨任务污染 bug）。
+_tool_ctx_var: contextvars.ContextVar[dict] = contextvars.ContextVar("anti_crawl_tool_ctx")
+
+
+def _get_ctx() -> dict:
+    """获取当前任务上下文（懒初始化）。"""
+    ctx = _tool_ctx_var.get(None)
+    if ctx is None:
+        ctx = {"url": "", "result": None, "give_up_reason": ""}
+        _tool_ctx_var.set(ctx)
+    return ctx
 
 
 @tool
 def retry_with_headers(headers: dict[str, str]) -> str:
     """加自定义请求头后重新抓取当前页面（适用于 403/401 被 UA/Referer 拦截的场景）。"""
-    url = _tool_ctx["url"]
+    url = _get_ctx()["url"]
     result = _fetch_with_headers(url, headers)
     if result.status == "success":
-        _tool_ctx["result"] = (True, result.html, result.method)
+        _get_ctx()["result"] = (True, result.html, result.method)
         return f"SUCCESS:{result.method}"
-    _tool_ctx["result"] = (False, "", result.method)
+    _get_ctx()["result"] = (False, "", result.method)
     return f"FAILED:{result.method}"
 
 
 @tool
 def switch_rendering_strategy(strategy: str) -> str:
     """切换渲染策略重新抓取当前页面。strategy 取 playwright（JS 渲染）或 trafilatura（正文提取）。"""
-    url = _tool_ctx["url"]
+    url = _get_ctx()["url"]
     use_js = strategy == "playwright"
     result = fetch_page_tool(url, use_js=use_js)
     if result.status == "success":
-        _tool_ctx["result"] = (True, result.html, result.method)
+        _get_ctx()["result"] = (True, result.html, result.method)
         return f"SUCCESS:{result.method}"
-    _tool_ctx["result"] = (False, "", result.method)
+    _get_ctx()["result"] = (False, "", result.method)
     return f"FAILED:{result.method}"
 
 
 @tool
 def give_up(reason: str) -> str:
     """放弃当前页面，标记为处理失败，进入下一个 URL。"""
-    _tool_ctx["give_up_reason"] = reason
-    _tool_ctx["result"] = (False, "", "give_up")
+    ctx = _get_ctx()
+    ctx["give_up_reason"] = reason
+    ctx["result"] = (False, "", "give_up")
     return "GIVE_UP"
 
 
@@ -170,7 +180,7 @@ def _decide_with_llm_tools(
 
     返回规范化后的 FetchStrategyDecision；LLM 未调用任何工具或返回空列表时返回 None，
         由调用方继续降级到结构化输出 / 规则兜底。
-    工具调用会在本函数内真实执行抓取，成功结果写入 _tool_ctx["result"]。
+    工具调用会在本函数内真实执行抓取，成功结果写入当前任务上下文的 result。
     """
     template = load_prompt("agent_anti_crawl.jinja2")
     prompt = template.render(
@@ -181,9 +191,10 @@ def _decide_with_llm_tools(
         html_snippet=html_snippet[:2000],
     )
 
-    _tool_ctx["url"] = url
-    _tool_ctx["result"] = None
-    _tool_ctx["give_up_reason"] = ""
+    ctx = _get_ctx()
+    ctx["url"] = url
+    ctx["result"] = None
+    ctx["give_up_reason"] = ""
 
     tool_calls = llm_client.invoke_tools(
         system_prompt="你是一位专业的反爬虫策略专家，请通过调用工具来决策抓取失败后的下一步策略。",
@@ -204,7 +215,7 @@ def _decide_with_llm_tools(
     tool_fn.invoke(args)
 
     if name == "give_up":
-        reason = _tool_ctx.get("give_up_reason") or "LLM 决定放弃"
+        reason = _get_ctx().get("give_up_reason") or "LLM 决定放弃"
         return FetchStrategyDecision(strategy="give_up", reason=reason)
 
     if name == "switch_rendering_strategy":
@@ -340,7 +351,7 @@ def anti_crawl_agent_node(state: AgentState) -> dict:
 
     # 执行决策（tool calling 路径已在 _decide_with_llm_tools 内真实抓取，直接读结果）
     if decision_source == "llm_tool_call":
-        result = _tool_ctx.get("result")
+        result = _get_ctx().get("result")
         success, html, method = result if result else (False, "", decision.strategy)
     else:
         success, html, method = _execute_strategy(url, decision)

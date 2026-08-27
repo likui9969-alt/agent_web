@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 backend_dir = Path(__file__).resolve().parent.parent
@@ -480,6 +481,65 @@ def test_agents_integration():
     print("✅ 集成测试：site_arch + quality 多 Agent 协作正常")
 
 
+def test_anti_crawl_concurrent_no_cross_pollution():
+    """并发回归测试：两个线程同时进入反爬 Agent（tool calling 路径），
+    各自的抓取结果必须与本线程的 URL 一一对应，不得互相污染。
+
+    背景：修复前用模块级 _tool_ctx dict，线程 A 在 invoke_tools（LLM 网络往返）
+    期间被线程 B 覆盖 url，导致 A 重试抓到 B 的页面。
+    修复后用 contextvars.ContextVar，各线程上下文隔离。
+    """
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    settings._config.setdefault("agents", {})["enabled"] = True
+    settings._config["agents"].setdefault("anti_crawl_agent", {})["enabled"] = True
+    settings._config.setdefault("llm", {})["api_key"] = "fake-key"
+
+    # 每个任务用独立 URL，_fetch_with_headers 按 URL 返回对应 HTML
+    def fetch_by_url(url, use_js=True, retry=1, custom_headers=None):
+        result = SimpleNamespace()
+        result.status = "success"
+        result.html = f"<html>{url}</html>"
+        result.method = "playwright"
+        return result
+
+    # 共享 barrier：两个线程都进入 invoke_tools 后才放行，模拟 LLM 网络往返期间的竞态窗口
+    barrier = threading.Barrier(2)
+
+    def run_agent(task_url: str) -> dict:
+        state = build_initial_state(f"task-{task_url}", task_url, "测试公司")
+        state["current_page"] = {
+            "url": task_url,
+            "fetch_failed": True,
+            "fetch_method": "httpx",
+            "error_msg": "403 Forbidden",
+            "retry_count": 0,
+        }
+        with patch("graph.nodes.anti_crawl_agent.llm_client") as mock_llm, \
+             patch("graph.nodes.anti_crawl_agent._fetch_with_headers", side_effect=fetch_by_url):
+            def slow_invoke_tools(*args, **kwargs):
+                barrier.wait(timeout=5)
+                return [{"name": "retry_with_headers", "args": {"headers": {"User-Agent": "Mozilla/5.0"}}}]
+
+            mock_llm.invoke_tools.side_effect = slow_invoke_tools
+            return anti_crawl_agent_node(state)
+
+    urls = ["http://a.com/page", "http://b.com/page"]
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        # 先提交全部任务再收集结果，确保两线程同时进入 invoke_tools 的 barrier
+        futures = [executor.submit(run_agent, u) for u in urls]
+        results = [f.result() for f in futures]
+
+    for i, task_url in enumerate(urls):
+        html = results[i]["current_page"]["html_content"]
+        assert html == f"<html>{task_url}</html>", (
+            f"线程 {i} 的结果被污染：期望 {task_url} 的内容，实际 {html}"
+        )
+        assert results[i]["current_page"]["fetch_failed"] is False
+    print("✅ anti_crawl_agent 并发回归：两任务 tool calling 结果互不污染")
+
+
 if __name__ == "__main__":
     print("\n=== M8 多智能体测试 ===\n")
     test_site_arch_disabled()
@@ -490,6 +550,7 @@ if __name__ == "__main__":
     test_anti_crawl_give_up()
     test_anti_crawl_llm_fallback()
     test_anti_crawl_retry_success()
+    test_anti_crawl_concurrent_no_cross_pollution()
     test_quality_no_errors()
     test_quality_accept()
     test_quality_mark_degraded()

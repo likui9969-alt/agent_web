@@ -43,6 +43,59 @@ _playwright_ctx: Any = None
 _browser: Any = None
 _browser_lock = threading.Lock()
 
+# Chromium 可执行文件回退路径缓存（None=未解析，空串=无需回退）
+_chromium_exe_override: str | None = None
+
+
+def _get_chromium_executable_override() -> str | None:
+    """headless shell 缺失时返回完整版 Chromium 可执行路径，否则 None。
+
+    Playwright ≥1.49 无头模式默认使用独立的 chromium-headless-shell；
+    本机只装有完整版 chromium（如共享自其他项目的 chromium-1223）时，
+    默认 launch 会报 "Executable doesn't exist"。
+    此时回退用完整版 chrome.exe 以 headless 模式启动（已实测可行）。
+    """
+    global _chromium_exe_override
+    if _chromium_exe_override is not None:
+        return _chromium_exe_override or None
+
+    import glob
+    import os
+
+    browsers_root = os.getenv("PLAYWRIGHT_BROWSERS_PATH") or os.path.join(
+        os.getenv("LOCALAPPDATA", ""), "ms-playwright"
+    )
+    _chromium_exe_override = ""
+    if browsers_root and os.path.isdir(browsers_root):
+        has_shell = bool(
+            glob.glob(
+                os.path.join(
+                    browsers_root, "chromium_headless_shell-*", "**", "chrome-headless-shell*"
+                ),
+                recursive=True,
+            )
+        )
+        if not has_shell:
+            # 找完整版 chromium，按版本号取最大（chromium-1223 > chromium-9xx）
+            def _ver(path: str) -> int:
+                m = re.search(r"chromium-(\d+)", path)
+                return int(m.group(1)) if m else 0
+
+            candidates = []
+            for pattern in (
+                os.path.join(browsers_root, "chromium-*", "chrome-win64", "chrome.exe"),
+                os.path.join(browsers_root, "chromium-*", "chrome-win", "chrome.exe"),
+                os.path.join(browsers_root, "chromium-*", "chrome-linux", "chrome"),
+            ):
+                candidates.extend(glob.glob(pattern))
+            if candidates:
+                best = max(candidates, key=_ver)
+                _chromium_exe_override = best
+                logger.info(
+                    "chromium-headless-shell 缺失，回退完整版 Chromium: {}", best
+                )
+    return _chromium_exe_override or None
+
 
 def _get_shared_browser() -> Any:
     """获取共享的 Playwright browser 实例（懒加载，线程安全）。
@@ -82,13 +135,18 @@ def _get_shared_browser() -> Any:
 
         try:
             _playwright_ctx = sync_playwright().start()
-            _browser = _playwright_ctx.chromium.launch(headless=True)
+            _browser = _playwright_ctx.chromium.launch(
+                headless=True,
+                executable_path=_get_chromium_executable_override(),
+            )
             logger.info("Playwright 共享 browser 已启动")
             return _browser
         except Exception as e:
             logger.error("Playwright 共享 browser 启动失败: {}", e)
-            _browser = None
-            _playwright_ctx = None
+            # 必须显式 stop：sync_playwright().start() 会在当前线程留下运行中的
+            # 事件循环，若只置 None 不清理，该线程（线程池会复用）后续所有
+            # sync_playwright() 调用都会报 "Sync API inside the asyncio loop"
+            _shutdown_browser()
             return None
 
 
@@ -404,7 +462,10 @@ class WebFetcher:
             try:
                 self._throttle()
                 with sync_playwright() as p:
-                    browser = p.chromium.launch(headless=True)
+                    browser = p.chromium.launch(
+                        headless=True,
+                        executable_path=_get_chromium_executable_override(),
+                    )
                     context = browser.new_context(
                         user_agent=ua,
                         viewport={"width": 1920, "height": 1080},

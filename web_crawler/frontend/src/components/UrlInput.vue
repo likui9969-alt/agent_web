@@ -23,6 +23,11 @@
       开始抓取
     </el-button>
   </div>
+  <div class="force-row">
+    <el-checkbox v-model="forceRefresh" size="small">
+      强制重抓（忽略历史记录，重新抓取全部页面）
+    </el-checkbox>
+  </div>
 </template>
 
 <script setup>
@@ -36,11 +41,12 @@ defineProps({
 const emit = defineEmits(['start'])
 
 const url = ref('')
+const forceRefresh = ref(false)
 
 function handleSubmit() {
   const trimmed = url.value.trim()
   if (!trimmed) return
-  emit('start', trimmed)
+  emit('start', trimmed, forceRefresh.value)
 }
 </script>
 
@@ -50,6 +56,16 @@ function handleSubmit() {
   gap: var(--space-md);
   max-width: 720px;
   margin: 0 auto;
+}
+.force-row {
+  max-width: 720px;
+  margin: 10px auto 0;
+  text-align: left;
+  color: rgba(255, 255, 255, 0.85);
+}
+.force-row :deep(.el-checkbox__label) {
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 13px;
 }
 .hero-input {
   flex: 1;

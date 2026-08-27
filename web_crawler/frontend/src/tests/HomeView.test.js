@@ -114,13 +114,21 @@ describe('HomeView', () => {
   it('handleStart 调用 startTask 并入 store 再跳转', async () => {
     crawlApi.startTask.mockResolvedValue({ task_id: 'new1', status: 'running' })
     const wrapper = mountHomeView()
-    await wrapper.findComponent({ name: 'UrlInput' }).vm.$emit('start', 'https://www.new.com')
+    await wrapper.findComponent({ name: 'UrlInput' }).vm.$emit('start', 'https://www.new.com', false)
     await flushPromises()
-    expect(crawlApi.startTask).toHaveBeenCalledWith('https://www.new.com')
+    expect(crawlApi.startTask).toHaveBeenCalledWith('https://www.new.com', null, false)
     const store = useTaskStore()
     expect(store.tasks[0].task_id).toBe('new1')
     expect(store.tasks[0].user_input).toBe('https://www.new.com')
     expect(pushMock).toHaveBeenCalledWith('/task/new1')
+  })
+
+  it('handleStart 勾选强制重抓时透传 forceRefresh=true', async () => {
+    crawlApi.startTask.mockResolvedValue({ task_id: 'new2', status: 'running' })
+    const wrapper = mountHomeView()
+    await wrapper.findComponent({ name: 'UrlInput' }).vm.$emit('start', 'https://www.force.com', true)
+    await flushPromises()
+    expect(crawlApi.startTask).toHaveBeenCalledWith('https://www.force.com', null, true)
   })
 
   it('handleBatchStart 处理 tasks + rejected 并清空输入', async () => {

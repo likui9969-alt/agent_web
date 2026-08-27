@@ -86,7 +86,7 @@ jobs:
         working-directory: web_crawler/backend
         env:
           ADMIN_API_KEY: test-api-key   # conftest.py 会覆盖，此值仅为兜底
-        run: pytest --cov=api --cov=graph --cov=tools --cov=models --cov=services --cov-report=term-missing --cov-report=xml --cov-fail-under=40 -q
+        run: pytest --cov=api --cov=graph --cov=tools --cov=models --cov=services --cov-report=term-missing --cov-report=xml --cov-fail-under=55 -q
 
   # ── 4. 前端测试 + 构建 ────────────────────────────────────────────
   frontend-test:

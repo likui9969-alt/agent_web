@@ -1,10 +1,14 @@
-# 依赖锁定声明（== 精确版本，2026-08-13 在 Python 3.11 验证通过：103 passed）
+# 依赖锁定声明（== 精确版本，2026-08-24 在 Python 3.11 重建 venv 验证通过：113 passed）
 # 变更依赖时：先改这里并重装验证，再提交。
 # 注意：langgraph/langchain 生态版本漂移快，勿放松为 >=，否则复现环境会挂。
+# 2026-08-24 变更：pydantic 2.9.2→2.13.4、uvicorn 0.30.6→0.52.4、mcp 1.26.0→1.29.0
+# （原组合因传递依赖漂移 ResolutionImpossible）；新增 starlette 显式锁定，
+# 防止 fastmcp 安装时把 starlette 强升到 1.x 破坏 fastapi 0.115。
 
 # Web Framework
 fastapi==0.115.0
-uvicorn[standard]==0.30.6
+starlette==0.38.6
+uvicorn[standard]==0.52.4
 python-multipart==0.0.12
 
 # LangGraph / LangChain（锁定已验证版本）
@@ -14,11 +18,13 @@ langchain-openai==0.2.14
 langchain-core==0.3.86
 
 # LLM Output Parsing
-pydantic==2.9.2
+pydantic==2.13.4
 
 # Web Scraping
 httpx==0.28.1
-playwright==1.61.0
+# playwright 1.60 与本机 chromium-1223 配套（.links 记录）；1.61 需 chromium-1228，
+# 且无头模式默认用 headless shell——本机缺失，fetcher 已加完整版回退
+playwright==1.60.0
 beautifulsoup4==4.15.0
 lxml==6.1.1
 markdownify==1.2.2
@@ -42,5 +48,5 @@ pytest==8.4.2
 pytest-asyncio==1.4.0
 
 # MCP Server（外部 Agent 调用抓取/提取/归档能力）
-mcp==1.26.0
+mcp==1.29.0
 fastmcp==3.4.2

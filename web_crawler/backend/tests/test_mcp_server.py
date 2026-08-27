@@ -19,8 +19,7 @@ from unittest.mock import MagicMock, patch
 backend_dir = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(backend_dir))
 
-import mcp_server  # noqa: E402
-
+import mcp_server
 
 # ──────────────────────────────────────────────────────────────────────────
 # crawl_site

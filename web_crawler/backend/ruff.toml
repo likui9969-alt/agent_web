@@ -1,5 +1,10 @@
 # ruff 配置：仅覆盖 backend 目录（CI 中 ruff check backend/）
 # 目标：统一 lint 门禁，存量代码首轮即可清零
+#
+# 注意：ruff 默认规则集（E4/E7/E9/F）中的 "E4" 是子集，不含 E402，
+# 故当前 `ruff check .` 不会报 E402；但一旦显式启用 E 规则（如 --select E402
+# 或未来默认集变化），下述两类"故意晚 import"会一次性爆出 84 个违规。
+# 在此预先豁免，作为防御性配置 + 模式文档。
 
 [lint]
 # BLE001: 本项目的设计模式——"LLM 调用失败 → 规则 fallback"，
@@ -7,3 +12,11 @@
 # S110:   防御性静默——浏览器关闭/上下文清理/可选依赖探测等容错路径，
 #         日志会污染输出且无实际价值，统一豁免
 ignore = ["BLE001", "S110"]
+
+[lint.per-file-ignores]
+# load_dotenv() 必须先于业务 import 执行（.env 注入环境变量后才 import config），
+# import 顺序是刻意的，E402 属预期
+"main.py" = ["E402"]
+"mcp_server.py" = ["E402"]
+# 测试文件：sys.path.insert(backend_dir) 必须先于被测模块 import
+"tests/*" = ["E402"]

@@ -178,7 +178,12 @@ class Config:
 
     @property
     def db_path(self) -> Path:
-        return BASE_DIR / "crawler.db"
+        # 测试隔离钩子：conftest 通过此环境变量把全局 db 重定向到临时文件，
+        # 避免"后端运行中跑 pytest"时模块级 Database() 打开生产 crawler.db
+        # 与运行中后端写库撞锁（曾导致间歇性 pytest collection error）。
+        # 生产不设置该变量，行为不变。
+        env_path = os.getenv("CRAWLER_DB_PATH")
+        return Path(env_path) if env_path else BASE_DIR / "crawler.db"
 
     # ──────────────────────────────────────────────────────────────────────
     # 多智能体配置（方向 B 新增）

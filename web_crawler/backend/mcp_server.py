@@ -19,12 +19,12 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from fastmcp import FastMCP  # noqa: E402
+from fastmcp import FastMCP
 
-from config import settings  # noqa: E402
-from logger import logger  # noqa: E402
-from models.db import PageRecord, db  # noqa: E402
-from services.task_manager import task_manager  # noqa: E402
+from config import settings
+from logger import logger
+from models.db import PageRecord, db
+from services.task_manager import task_manager
 
 mcp = FastMCP("website-crawler")
 

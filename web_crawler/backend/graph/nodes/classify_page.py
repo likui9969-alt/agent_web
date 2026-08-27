@@ -13,6 +13,7 @@ from config import settings
 from graph.state import AgentState
 from llm import llm_client
 from logger import logger
+from tools.fetcher import fetch_page as fetch_page_tool
 from tools.html_cleaner import preprocess_html
 from tools.prompt_loader import load_prompt
 
@@ -29,6 +30,13 @@ class PageTypeOutput(BaseModel):
         description="下一步动作",
     )
     reason: str = Field(default="", description="判断理由")
+
+
+# SPA 壳页面判定阈值：HTML 小于此字节数（如 Vue/React 壳仅 1-2KB）视为疑似壳页面。
+# 重抓无副作用（只慢不坏），阈值可适当宽松。
+SHELL_HTML_THRESHOLD = 5000
+# 壳页面正文文本下限：HTML 虽大但可见文本极少，同样是"空壳"特征
+SHELL_TEXT_THRESHOLD = 200
 
 
 VALID_PAGE_TYPES = {
@@ -84,6 +92,21 @@ def _is_list_page_by_rules(html: str) -> bool:
     links = soup.find_all("a")
     list_items = soup.find_all("li")
     return len(links) >= 5 or len(list_items) >= 5
+
+
+def _looks_like_shell(html: str) -> bool:
+    """判断是否疑似 SPA 壳页面（httpx 拿到的是 JS 渲染前的空壳）。
+
+    特征：HTML 过小，或 HTML 不小但可见文本极少（大量脚本/模板、少量正文）。
+    """
+    if len(html) < SHELL_HTML_THRESHOLD:
+        return True
+    try:
+        soup = BeautifulSoup(html, "lxml")
+        text = soup.get_text(strip=True)
+        return len(text) < SHELL_TEXT_THRESHOLD
+    except Exception:
+        return False
 
 
 def _classify_with_llm(
@@ -183,6 +206,17 @@ def classify_page_node(state: AgentState) -> dict:
         try:
             output = _classify_with_llm(current_url, ywlx1, cleaned_html)
             logger.info("LLM 页面类型判断: {} -> {}", current_url, output.page_type)
+            # LLM 判 unknown 时规则复核：LLM 对同一页面分类存在摇摆
+            # （2026-08-24 实测 bytedance 同页同内容一次 single_content 一次 unknown），
+            # unknown 直接进 manual_review 会静默丢产出；规则兜底给出可处理类型，
+            # 交给下游内容质量 Agent 把关（宁提取勿跳过）。
+            if output.page_type == "unknown":
+                rule_output = _classify_with_rules(current_url, ywlx1, rule_html)
+                logger.info(
+                    "LLM 分类 unknown，规则复核: {} -> {}",
+                    current_url, rule_output.page_type,
+                )
+                output = rule_output
         except Exception as e:
             logger.warning("LLM 页面类型判断失败，使用规则 fallback: {}", e)
             output = _classify_with_rules(current_url, ywlx1, rule_html)
@@ -193,6 +227,42 @@ def classify_page_node(state: AgentState) -> dict:
     page_type = output.page_type if output.page_type in VALID_PAGE_TYPES else "unknown"
     next_action = NEXT_ACTION_MAP.get(page_type, "manual_review_or_extract_content")
 
+    # SPA 壳页面救援：分类为 unknown 且 HTML 呈壳特征（httpx 拿到 JS 渲染前的空壳）
+    # 且当前不是 JS 渲染结果时，用 Playwright 重抓一次再分类。
+    # 典型案例：picc.zhiye.com httpx 仅得 1.5KB 壳 → unknown → 整站零产出。
+    fetch_method = state.get("current_page", {}).get("fetch_method", "")
+    refetched_html = ""
+    if (
+        page_type == "unknown"
+        and _looks_like_shell(html_content)
+        and fetch_method not in ("playwright", "playwright_with_headers")
+    ):
+        logger.info(
+            "疑似 SPA 壳页面（{} bytes，方法 {}），JS 渲染重抓: {}",
+            len(html_content), fetch_method or "unknown", current_url,
+        )
+        retry = fetch_page_tool(current_url, use_js=True)
+        if retry.status == "success" and len(retry.html) > len(html_content):
+            refetched_html = retry.html
+            cleaned_html = preprocess_html(refetched_html, current_url)
+            rule_html = refetched_html
+            if settings.llm_api_key:
+                try:
+                    output = _classify_with_llm(current_url, ywlx1, cleaned_html)
+                except Exception as e:
+                    logger.warning("JS 渲染后 LLM 分类失败，使用规则: {}", e)
+                    output = _classify_with_rules(current_url, ywlx1, rule_html)
+            else:
+                output = _classify_with_rules(current_url, ywlx1, rule_html)
+            page_type = output.page_type if output.page_type in VALID_PAGE_TYPES else "unknown"
+            next_action = NEXT_ACTION_MAP.get(page_type, "manual_review_or_extract_content")
+            logger.info(
+                "JS 渲染后（{} bytes）重新分类: {} -> {}",
+                len(refetched_html), current_url, page_type,
+            )
+        else:
+            logger.warning("SPA 壳页面 JS 渲染重抓未获得更多内容: {}", current_url)
+
     # 新闻栏目特殊规则：不影响 page_type 判断，但记录到状态中供后续节点使用
     is_news = "新闻" in (ywlx1 or "")
 
@@ -202,13 +272,19 @@ def classify_page_node(state: AgentState) -> dict:
     updated_page_types = [pt for pt in updated_page_types if pt.get("url") != current_url]
     updated_page_types.append({"url": current_url, "page_type": page_type})
 
+    current_page_update = {
+        "url": current_url,
+        "page_type": page_type,
+        "next_action": next_action,
+        "ywlx1": ywlx1,
+        "is_news": is_news,
+    }
+    # SPA 救援成功时，把 JS 渲染后的完整 HTML 回写，供下游提取节点使用
+    if refetched_html:
+        current_page_update["html_content"] = refetched_html
+        current_page_update["fetch_method"] = "playwright"
+
     return {
-        "current_page": {
-            "url": current_url,
-            "page_type": page_type,
-            "next_action": next_action,
-            "ywlx1": ywlx1,
-            "is_news": is_news,
-        },
+        "current_page": current_page_update,
         "page_types": updated_page_types,
     }
