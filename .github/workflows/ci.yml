@@ -82,6 +82,12 @@ jobs:
         working-directory: web_crawler/backend
         run: pip install -r requirements.txt && pip install pytest-cov
 
+      # config.yaml 含密钥被 .gitignore 排除，CI 从模板生成
+      # （单测 mock 网络/LLM，${DEEPSEEK_API_KEY} 解析为空即可）
+      - name: Prepare config from template
+        working-directory: web_crawler/backend
+        run: cp config.yaml.example config.yaml
+
       - name: Run pytest with coverage
         working-directory: web_crawler/backend
         env:
@@ -147,6 +153,12 @@ jobs:
         run: |
           pip install -r requirements.txt
           python -m playwright install chromium --with-deps
+
+      # config.yaml 含密钥被 .gitignore 排除，CI 从模板生成
+      # （${DEEPSEEK_API_KEY} 由上方 env 注入真实密钥）
+      - name: Prepare config from template
+        working-directory: web_crawler/backend
+        run: cp config.yaml.example config.yaml
 
       - name: Run E2E smoke
         working-directory: web_crawler/backend
