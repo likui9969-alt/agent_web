@@ -39,7 +39,10 @@ fetch:
 
 # 分页与深度限制
 limits:
-  max_depth: null
+  # 嵌套 URL 二次提取深度：发现阶段对每个导航页再展开 N 层同域链接。
+  # 2 = 抓导航页后其子页链接再展开一层。代价：发现阶段请求数与耗时约翻倍；
+  # 收益：栏目子页覆盖率显著提升。null = 用代码默认值 2。
+  max_depth: 2
   max_pagination_pages: 1
   max_total_pages: null
   max_workers: 4

@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 
 from config import settings
 from main import app
-from models.db import Database, db
+from models.db import Database, PageRecord, db
 from tools.fetcher import FetchResult, fetcher
 
 client = TestClient(app)
@@ -144,6 +144,120 @@ def test_pages_api():
         assert detail["file_path"] or detail["html"] is not None
     finally:
         fetcher.fetch = original_fetch
+
+
+def test_pending_review_actions():
+    """T3 方案 A：unknown 页面转待审核，人工操作（忽略/重抓）。"""
+    url = "http://example.com/pending-review"
+    with db.SessionLocal() as session:
+        session.query(PageRecord).filter(PageRecord.url == url).delete()
+        session.commit()
+    db.add_or_update_page(
+        url=url,
+        task_id="test-t3-review-task",
+        status="pending_review",
+        page_type="unknown",
+    )
+
+    try:
+        # 待审核筛选
+        resp = client.get("/api/pages", params={"status": "pending_review"})
+        assert resp.status_code == 200, resp.text
+        items = [r for r in resp.json()["items"] if r["url"] == url]
+        assert items, "待审核列表应包含该页面"
+        page_id = items[0]["id"]
+
+        # 忽略 → skipped
+        resp = client.post(f"/api/pages/{page_id}/ignore", headers=AUTH_HEADERS)
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["status"] == "skipped", resp.json()
+
+        # 重抓 → 启动强制重抓任务（mock 网络，快速完成）
+        db.add_or_update_page(
+            url=url,
+            task_id="test-t3-review-task",
+            status="pending_review",
+            page_type="unknown",
+        )
+        original_fetch = fetcher.fetch
+        fetcher.fetch = _mock_fetch
+        try:
+            resp = client.post(f"/api/pages/{page_id}/refetch", headers=AUTH_HEADERS)
+            assert resp.status_code == 200, resp.text
+            new_task_id = resp.json()["task_id"]
+            assert new_task_id, resp.json()
+            st = _wait_for_task(new_task_id, timeout=60)
+            assert st["status"] == "completed", st
+        finally:
+            fetcher.fetch = original_fetch
+
+        # 无鉴权时拒绝（写操作需要 API Key）
+        db.add_or_update_page(
+            url=url,
+            task_id="test-t3-review-task",
+            status="pending_review",
+            page_type="unknown",
+        )
+        resp = client.post(f"/api/pages/{page_id}/ignore")
+        assert resp.status_code in (401, 403), resp.status_code
+        print("✅ T3 待审核人工操作（忽略/重抓/鉴权）正常")
+    finally:
+        with db.SessionLocal() as session:
+            session.query(PageRecord).filter(PageRecord.url == url).delete()
+            session.commit()
+
+
+def test_task_persistence_across_restart():
+    """T2c：任务落 SQLite；模拟重启（清空内存）后状态仍可查询、列表仍可见。"""
+    from services import task_manager as tm_module
+
+    original_fetch = fetcher.fetch
+    fetcher.fetch = _mock_fetch
+    task_id = f"persist-test-{int(time.time())}"
+    try:
+        _start_task("http://example.com/persist", task_id=task_id)
+        _wait_for_task(task_id, timeout=30)
+
+        # 任务记录已持久化到 DB
+        rec = db.get_task_record(task_id)
+        assert rec is not None, "任务应写入 tasks 表"
+        assert rec.status == "completed", rec.status
+
+        # 模拟服务重启：清空内存任务表
+        tm = tm_module.task_manager
+        with tm._lock:
+            tm._tasks.pop(task_id, None)
+
+        # get_status 回退 DB，状态与输入仍完整
+        resp = client.get(f"/api/crawl/tasks/{task_id}")
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["status"] == "completed", data
+        assert data["user_input"] == "http://example.com/persist", data
+        assert data["result"] is not None, "summary 应持久化"
+
+        # 列表接口仍列出历史任务
+        resp = client.get("/api/crawl/tasks")
+        assert any(t["task_id"] == task_id for t in resp.json()), resp.text
+
+        # 启动标记：把一条 pending 记录标为 interrupted
+        db.save_task(task_id="pending-stale", user_input="x", status="running")
+        count = db.mark_interrupted_tasks()
+        assert count >= 1, "应标记运行中历史任务"
+        assert db.get_task_record("pending-stale").status == "interrupted"
+        print("✅ T2c 任务持久化 + 重启回退 + interrupted 标记正常")
+    finally:
+        fetcher.fetch = original_fetch
+        with db.SessionLocal() as session:
+            session.query(PageRecord).filter(
+                PageRecord.task_id == task_id
+            ).delete()
+            from models.db import TaskRecord
+
+            session.query(TaskRecord).filter(
+                TaskRecord.task_id.in_([task_id, "pending-stale"])
+            ).delete()
+            session.commit()
 
 
 def test_files_api():
@@ -414,10 +528,63 @@ def test_playwright_browser_reuse_config():
             settings._config["fetch"]["playwright_browser_reuse"] = original
 
 
+def test_force_refresh_reruns_done_urls():
+    """断点续爬 + 强制重抓：DB 已 done 的 URL，
+    默认第二次任务跳过（db_skipped_count 计入）；
+    force_refresh=True 的第三次任务应重新抓取。
+    """
+    original_fetch = fetcher.fetch
+    fetcher.fetch = _mock_fetch
+    try:
+        # 第一次：正常抓取，URL 落库为 done
+        _start_task("http://example.com/force-refresh")
+        # 轮询数据库直到记录出现且为 done（首次任务走 mock，秒级完成）
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            with db.SessionLocal() as session:
+                row = (
+                    session.query(PageRecord)
+                    .filter(PageRecord.url == "http://example.com/force-refresh")
+                    .first()
+                )
+                if row and row.status == "done":
+                    break
+            time.sleep(0.5)
+        else:
+            raise AssertionError("首次任务未在 30s 内完成")
+
+        # 第二次（默认）：断点续爬应跳过，任务零产出且 summary 记录 db_skipped_count
+        task2 = _start_task("http://example.com/force-refresh")
+        st2 = _wait_for_task(task2, timeout=30)
+        assert st2["status"] == "completed", st2
+        assert st2["progress"]["total"] == 0, f"断点续爬应跳过，实际 {st2['progress']}"
+        assert st2["result"].get("db_skipped_count", 0) >= 1, st2["result"]
+        # T2a：详情页"强制重抓"按钮依赖 user_input 随状态返回
+        assert st2.get("user_input") == "http://example.com/force-refresh", st2
+
+        # 第三次（force_refresh=True）：应重抓，任务有产出
+        resp = client.post(
+            "/api/crawl/tasks",
+            json={"user_input": "http://example.com/force-refresh", "force_refresh": True},
+            headers=AUTH_HEADERS,
+        )
+        assert resp.status_code == 200, resp.text
+        task3 = resp.json()["task_id"]
+        st3 = _wait_for_task(task3, timeout=60)
+        assert st3["status"] == "completed", st3
+        assert st3["progress"]["total"] >= 1, f"强制重抓应有产出，实际 {st3['progress']}"
+        print("✅ 断点续爬默认跳过 + force_refresh 强制重抓均正常")
+    finally:
+        fetcher.fetch = original_fetch
+
+
 if __name__ == "__main__":
     print("\n=== M7 FastAPI 接口测试 ===\n")
     test_crawl_task_lifecycle()
+    test_force_refresh_reruns_done_urls()
     test_pages_api()
+    test_pending_review_actions()
+    test_task_persistence_across_restart()
     test_files_api()
     test_files_path_traversal()
     test_config_api()

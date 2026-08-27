@@ -5,12 +5,13 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import DateTime, Integer, String, Text, create_engine
+from sqlalchemy import Boolean, DateTime, Integer, String, Text, create_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from config import settings
@@ -19,6 +20,32 @@ from logger import logger
 
 class Base(DeclarativeBase):
     pass
+
+
+class TaskRecord(Base):
+    """任务记录表（T2c：SQLite 持久化，服务重启不丢任务）。
+
+    status 取值：pending / running / stopping / completed / failed / stopped /
+    interrupted（启动时将上次运行中的历史任务标记为此，线程不复活）。
+    """
+
+    __tablename__ = "tasks"
+
+    task_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_input: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(32), default="pending")
+    force_refresh: Mapped[bool] = mapped_column(Boolean, default=False)
+    # summary JSON 字符串（可空）
+    result: Mapped[str] = mapped_column(Text, default="")
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.now(timezone.utc)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        default=datetime.now(timezone.utc),
+        onupdate=datetime.now(timezone.utc),
+    )
 
 
 class PageRecord(Base):
@@ -90,6 +117,68 @@ class Database:
 
     def get_session(self) -> Session:
         return self.SessionLocal()
+
+    # ---------- 任务持久化（T2c） ----------
+
+    def save_task(
+        self,
+        task_id: str,
+        user_input: str,
+        status: str,
+        force_refresh: bool = False,
+        result: dict[str, Any] | None = None,
+        error: str = "",
+    ) -> None:
+        """upsert 任务记录（每次状态变更调用，频率低：开始/结束/异常/停止）。"""
+        with self.get_session() as session:
+            record = session.get(TaskRecord, task_id)
+            if record is None:
+                record = TaskRecord(task_id=task_id)
+                session.add(record)
+            record.user_input = user_input
+            record.status = status
+            record.force_refresh = bool(force_refresh)
+            if result is not None:
+                record.result = json.dumps(result, ensure_ascii=False, default=str)
+            if error:
+                record.error = error
+            record.updated_at = datetime.now(timezone.utc)
+            session.commit()
+
+    def get_task_record(self, task_id: str) -> TaskRecord | None:
+        """查询单条任务记录。"""
+        with self.get_session() as session:
+            return session.get(TaskRecord, task_id)
+
+    def list_task_records(self, limit: int = 200) -> list[TaskRecord]:
+        """按创建时间倒序列出任务记录。"""
+        with self.get_session() as session:
+            return (
+                session.query(TaskRecord)
+                .order_by(TaskRecord.created_at.desc())
+                .limit(limit)
+                .all()
+            )
+
+    def mark_interrupted_tasks(self) -> int:
+        """启动时把上次运行中/排队中的任务标记为 interrupted（线程不复活）。"""
+        with self.get_session() as session:
+            count = (
+                session.query(TaskRecord)
+                .filter(TaskRecord.status.in_(["pending", "running", "stopping"]))
+                .update(
+                    {
+                        TaskRecord.status: "interrupted",
+                        TaskRecord.error: "服务重启，任务中断",
+                        TaskRecord.updated_at: datetime.now(timezone.utc),
+                    },
+                    synchronize_session=False,
+                )
+            )
+            session.commit()
+            if count:
+                logger.warning("已标记 {} 个中断任务为 interrupted", count)
+        return count
 
     def add_or_update_page(
         self,
@@ -187,6 +276,11 @@ class Database:
                 .filter_by(task_id=task_id, status="pending")
                 .count()
             )
+            pending_review = (
+                session.query(PageRecord)
+                .filter_by(task_id=task_id, status="pending_review")
+                .count()
+            )
             return {
                 "task_id": task_id,
                 "total": total,
@@ -194,6 +288,8 @@ class Database:
                 "failed": failed,
                 "skipped": skipped,
                 "pending": pending,
+                # T3：待人工审核（unknown 页面不再直接 skipped，转人工决定）
+                "pending_review": pending_review,
             }
 
     def delete_by_company(self, company_name: str) -> int:

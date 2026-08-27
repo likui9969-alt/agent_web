@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import or_
 
-from api.schemas.api_schemas import PageDetailResponse, PageListItem, PageListResponse
+from api.routes.config import verify_api_key
+from api.schemas.api_schemas import (
+    PageDetailResponse,
+    PageListItem,
+    PageListResponse,
+    TaskResponse,
+)
 from logger import logger
 from models.db import PageRecord, db
+from services.task_manager import task_manager
 
 router = APIRouter(prefix="/api/pages", tags=["pages"])
 
@@ -106,3 +113,71 @@ def get_page_detail(page_id: int) -> PageDetailResponse:
     except Exception as e:
         logger.error("查询页面详情失败: {} - {}", page_id, e)
         raise HTTPException(status_code=500, detail="数据库查询失败") from e
+
+
+def _update_status(page_id: int, status: str) -> PageRecord:
+    """将页面记录状态改为指定值（T3 审核操作辅助）。"""
+    with db.get_session() as session:
+        record = session.get(PageRecord, page_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail=f"页面记录不存在: {page_id}")
+        record.status = status
+        record.error_msg = "人工忽略：标记为跳过"
+        session.commit()
+        session.refresh(record)
+        logger.info("页面记录状态更新: {} -> {}", page_id, status)
+        return record
+
+
+@router.post(
+    "/{page_id}/ignore",
+    response_model=PageDetailResponse,
+    dependencies=[Depends(verify_api_key)],
+)
+def ignore_page(page_id: int) -> PageDetailResponse:
+    """待审核页面：人工忽略，标记为 skipped（不再处理）。"""
+    record = _update_status(page_id, "skipped")
+    return PageDetailResponse(
+        **_record_to_item(record).model_dump(),
+        html=record.html,
+        error_msg=record.error_msg,
+        source_note=record.source_note,
+    )
+
+
+@router.post(
+    "/{page_id}/refetch",
+    response_model=TaskResponse,
+    dependencies=[Depends(verify_api_key)],
+)
+def refetch_page(page_id: int) -> TaskResponse:
+    """待审核页面：强制重抓（force_refresh 单页重跑）。
+
+    以该页 URL 启动新任务，force_refresh=True 忽略 DB 断点记录，
+    重新完整走一遍抓取流水线，产出归档到新的公司目录。
+    """
+    with db.get_session() as session:
+        record = session.get(PageRecord, page_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail=f"页面记录不存在: {page_id}")
+        target_url = record.url
+
+    if not target_url:
+        raise HTTPException(status_code=400, detail="页面记录缺少 URL，无法重抓")
+
+    try:
+        new_task_id = task_manager.start_task(
+            user_input=target_url,
+            force_refresh=True,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+
+    status = task_manager.get_status(new_task_id)
+    if status is None:
+        raise HTTPException(status_code=500, detail="重抓任务启动后无法获取状态")
+    return TaskResponse(
+        task_id=new_task_id,
+        status=status["status"],
+        created_at=status["created_at"],
+    )

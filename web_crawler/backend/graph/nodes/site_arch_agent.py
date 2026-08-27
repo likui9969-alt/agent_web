@@ -87,7 +87,8 @@ def _decide_with_llm(nav_nodes: list[NavNode], domain: str) -> SiteArchDecision:
     template = load_prompt("agent_site_arch.jinja2")
     prompt = template.render(
         domain=domain,
-        current_max_depth=settings.get("limits.max_depth", 1) or 1,
+        # 与 discover_urls.DEFAULT_MAX_DEPTH 保持一致（T2b：1 → 2）
+        current_max_depth=settings.get("limits.max_depth", 2) or 2,
         nav_count=len(nav_nodes),
         nav_nodes=sample_nodes,
     )
