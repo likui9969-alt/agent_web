@@ -31,6 +31,7 @@ def summary_report_node(state: AgentState) -> dict:
                 "failed": 0,
                 "skipped": 0,
                 "pending": 0,
+                "pending_review": 0,
             }
     else:
         db_summary = {
@@ -40,6 +41,7 @@ def summary_report_node(state: AgentState) -> dict:
             "failed": 0,
             "skipped": 0,
             "pending": 0,
+            "pending_review": 0,
         }
 
     expected_total = (
@@ -56,16 +58,20 @@ def summary_report_node(state: AgentState) -> dict:
         "validation_errors": validation_errors,
         "count_match": count_match,
         "results_count": len(state.get("results", [])),
+        # 断点续爬跳过数：DB 历史已 done/skipped 的 URL（非本任务产出）
+        "db_skipped_count": state.get("db_skipped_count", 0),
     }
 
+    db_skipped = state.get("db_skipped_count", 0)
     if count_match:
         logger.info(
-            "任务 {} 结束：总数 {}，成功 {}，失败 {}，跳过 {}",
+            "任务 {} 结束：总数 {}，成功 {}，失败 {}，跳过 {}{}",
             task_id,
             actual_total,
             db_summary.get("done", 0),
             db_summary.get("failed", 0),
             db_summary.get("skipped", 0),
+            f"，断点续爬跳过 {db_skipped}（如需重抓请勾选强制重抓）" if db_skipped else "",
         )
     else:
         logger.warning(

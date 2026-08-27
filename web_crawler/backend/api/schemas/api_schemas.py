@@ -13,6 +13,10 @@ class StartCrawlRequest(BaseModel):
 
     user_input: str = Field(..., description="用户输入，通常为官网 URL 或自然语言描述")
     task_id: str | None = Field(None, description="可选任务 ID，默认自动生成 UUID")
+    force_refresh: bool = Field(
+        default=False,
+        description="强制重抓：忽略数据库已 done/skipped 的断点续爬记录，重新抓取全部页面",
+    )
 
 
 class BatchStartCrawlRequest(BaseModel):
@@ -21,6 +25,10 @@ class BatchStartCrawlRequest(BaseModel):
     user_inputs: list[str] = Field(..., description="多个公司 URL 或自然语言描述，每项一个任务")
     task_ids: list[str | None] | None = Field(
         None, description="可选任务 ID 列表，长度需与 user_inputs 一致；元素可为 None 表示自动生成"
+    )
+    force_refresh: bool = Field(
+        default=False,
+        description="强制重抓：忽略数据库已 done/skipped 的断点续爬记录，重新抓取全部页面",
     )
 
 
@@ -52,6 +60,7 @@ class TaskStatusResponse(BaseModel):
 
     task_id: str
     status: str  # pending / running / completed / failed / stopping / stopped
+    user_input: str = Field("", description="任务原始输入（详情页强制重抓复用）")
     progress: dict[str, int | float] = Field(default_factory=dict)
     result: dict[str, Any] | None = None
     error: str | None = None

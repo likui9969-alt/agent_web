@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, TypedDict
 
@@ -98,6 +99,11 @@ class AgentState(TypedDict):
     fetch_strategy: dict[str, Any]        # 当前页面的抓取策略（反爬 Agent 输出）
     quality_status: str                   # 当前页面的质量状态（内容质量 Agent 输出）
     llm_call_count: int                   # 当前页面 LLM 调用计数（用于全局上限保护）
+    # 断点续爬相关
+    force_refresh: bool                   # 强制重抓：忽略 DB 已 done/skipped 记录
+    db_skipped_count: int                 # 因 DB 历史记录跳过的 URL 数（summary 展示用）
+    # 任务元信息（T1：公司归档目录时间戳来源，任务创建时固化）
+    task_created_at: str                  # yyyyMMdd_HHmmss，目录名用
 
 
 def _safe_path_part(s: str) -> str:
@@ -115,6 +121,7 @@ def build_initial_state(
     user_input: str,
     company_name: str = "",
     output_dir: str | None = None,
+    force_refresh: bool = False,
 ) -> AgentState:
     """构造 LangGraph 初始状态。
 
@@ -122,6 +129,7 @@ def build_initial_state(
 
     output_dir 默认构造为 output_root_dir/{company_name}，实现按公司聚合输出目录。
     若调用方显式传入 output_dir，则尊重显式值。
+    force_refresh=True 时 fetch_page 节点忽略数据库 done/skipped 断点记录，全量重抓。
     """
     # 默认公司名兜底
     if not company_name:
@@ -152,4 +160,9 @@ def build_initial_state(
         "fetch_strategy": {},
         "quality_status": "",
         "llm_call_count": 0,
+        # 断点续爬
+        "force_refresh": force_refresh,
+        "db_skipped_count": 0,
+        # 任务元信息：创建时间固化（T1 公司归档目录时间戳，同任务内稳定；本地时间）
+        "task_created_at": datetime.now().astimezone().strftime("%Y%m%d_%H%M%S"),
     }

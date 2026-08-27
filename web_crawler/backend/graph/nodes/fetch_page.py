@@ -51,6 +51,10 @@ def fetch_page_node(state: AgentState) -> dict:
     """
     url_queue = state.get("url_queue", [])
     processed_urls = set(state.get("processed_urls", []))
+    # 强制重抓：忽略 DB 断点记录，全部重新抓取（用户显式发起，覆盖历史 done/skipped）
+    force_refresh = bool(state.get("force_refresh", False))
+    # 因 DB 历史记录跳过的 URL 数（沿用旧值累加，summary 展示用）
+    db_skipped_count = state.get("db_skipped_count", 0)
 
     # 先把上一轮 current_url 标记为已处理。
     previous_url = state.get("current_url", "")
@@ -67,23 +71,34 @@ def fetch_page_node(state: AgentState) -> dict:
     current_url = ""
     # 批量查询数据库，避免 N+1（仅查未处理且不在 processed_urls 的 URL）
     candidates = [url for url in url_queue if url not in processed_urls]
-    if candidates:
+    if candidates and not force_refresh:
         existing_map = db.get_pages_by_urls(candidates)
         for url in candidates:
             existing = existing_map.get(url)
             if existing and existing.status in ("done", "skipped"):
                 processed_urls.add(url)
+                db_skipped_count += 1
                 logger.info("数据库已存在成功/跳过记录，跳过: {} ({})", url, existing.status)
                 continue
             current_url = url
             break
+    elif candidates:
+        # 强制重抓：不查 DB，直接取第一个候选
+        current_url = candidates[0]
 
     if not current_url:
-        logger.info("所有 URL 已处理完毕")
+        if db_skipped_count:
+            logger.info(
+                "所有 URL 已处理完毕（其中 {} 个因数据库历史记录跳过，如需重抓请使用强制重抓）",
+                db_skipped_count,
+            )
+        else:
+            logger.info("所有 URL 已处理完毕")
         return {
             "current_url": "",
             "current_page": {"html_content": ""},
             "processed_urls": list(processed_urls),
+            "db_skipped_count": db_skipped_count,
             # 新页面重置：防跨页面累积（P1-1/P2-1）
             "llm_call_count": 0,
             "quality_status": "",
@@ -131,6 +146,7 @@ def fetch_page_node(state: AgentState) -> dict:
                 "tried_strategies": [result.method] if result.method else [],
             },
             "processed_urls": list(processed_urls),
+            "db_skipped_count": db_skipped_count,
             # 新页面重置：防跨页面累积（P1-1/P2-1）
             "llm_call_count": 0,
             "quality_status": "",
@@ -148,6 +164,7 @@ def fetch_page_node(state: AgentState) -> dict:
             "retry_count": 0,
         },
         "processed_urls": list(processed_urls),
+        "db_skipped_count": db_skipped_count,
         # 新页面重置：防跨页面累积（P1-1/P2-1）
         "llm_call_count": 0,
         "quality_status": "",

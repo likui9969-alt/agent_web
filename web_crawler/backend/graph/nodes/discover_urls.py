@@ -11,6 +11,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+from pathlib import Path
 from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
@@ -34,8 +36,14 @@ from tools.url_utils import (
 
 # 常量定义
 MAX_NAV_DEPTH = 4
-DEFAULT_MAX_DEPTH = 1
+# T2b：嵌套二次提取默认深度 1 → 2。代价是发现阶段多抓一层页面
+# （耗时与请求量增加），收益是栏目子页覆盖率显著提升（bytedance 实测
+# 首层导航仅 2 URL，二层展开后数十 URL）。
+DEFAULT_MAX_DEPTH = 2
 MIN_TEXT_LENGTH = 5
+
+# 链接表条目上限：防止超大站点（首页数千链接）撑爆 prompt token
+LINK_TABLE_LIMIT = 300
 
 
 class NavNodeOutput(BaseModel):
@@ -74,10 +82,56 @@ def _extract_all_links(html: str, base_url: str) -> list[str]:
     return clean_url_list(raw_links, base_url, link_texts)
 
 
-def _identify_nav_nodes_with_llm(root_url: str, html_content: str) -> list[NavNode]:
-    """使用 LLM 识别导航叶子节点。"""
+def _build_link_table(root_url: str, raw_html: str, limit: int = LINK_TABLE_LIMIT) -> str:
+    """从原始 HTML 构建同域链接文本表，附在 LLM prompt 里（T2b）。
+
+    根因：preprocess_html(keep_links=True) 仍会删除 <nav>/<header>/<footer>
+    等导航容器（NOISE_TAGS），LLM 拿到的清洗 HTML 里主导航已被删光——
+    这是真实站点（bytedance/csdn/picc）LLM 识别 0 节点的主要原因。
+    此处用 BeautifulSoup 从原始 HTML 确定性提取全部同域链接
+    （clean_url_list 已过滤登录/联系/分页等噪音链接），LLM 只需做
+    栏目分级判断，不再从大 HTML 里"找"导航。
+
+    返回格式：每行"链接文本 | 绝对URL"，最多 limit 行。
+    """
+    soup = BeautifulSoup(raw_html, "lxml")
+    link_texts = _build_link_texts(soup)
+    cleaned = clean_url_list(list(link_texts.keys()), root_url, link_texts)
+
+    # href → text 映射转为 绝对URL → text（保留首次出现，避免 O(n²) 反查）
+    url_texts: dict[str, str] = {}
+    for href, text in link_texts.items():
+        abs_url = to_absolute_url(root_url, href)
+        if abs_url and abs_url not in url_texts:
+            url_texts[abs_url] = text
+
+    lines = []
+    for url in cleaned:
+        # 表内只保留同域链接：prompt 声称"同域名链接清单"，
+        # 跨域链接（如备案/外链）混入会误导 LLM（下游虽有 is_same_domain 兜底，
+        # 但白耗 LLM 输出）。注意 netloc 精确比较，子域名视为跨域。
+        if not is_same_domain(url, root_url):
+            continue
+        lines.append(f"{url_texts.get(url, '（无文本）')} | {url}")
+    return "\n".join(lines[:limit])
+
+
+def _identify_nav_nodes_with_llm(
+    root_url: str,
+    html_content: str,
+    link_table: str = "",
+) -> list[NavNode]:
+    """使用 LLM 识别导航叶子节点。
+
+    link_table（T2b）：从原始 HTML 预提取的同域链接文本表，是主要识别
+    来源；html_content（清洗后）仅用于补充层级结构与面包屑上下文。
+    """
     template = load_prompt("nav_identify.jinja2")
-    prompt = template.render(root_url=root_url, html_content=html_content)
+    prompt = template.render(
+        root_url=root_url,
+        html_content=html_content,
+        link_table=link_table,
+    )
     output = llm_client.invoke_json(
         system_prompt="你是一个企业官网导航结构分析助手。",
         user_prompt=prompt,
@@ -271,24 +325,41 @@ def discover_urls_node(state: AgentState) -> dict:
     raw_html = fetch_result.html
 
     # 第 3 步：识别导航叶子节点
-    # 优先使用入口传入的公司名，不再从页面内容随意覆盖，避免单次任务分裂出多个"公司"目录
+    # 公司名优先级（T1）：入口显式传入（纯文本输入时提取） > 页面 <title> > unknown_company。
+    # extract_root_url 对 URL 输入不再给域名兜底名（域名常是 SaaS 供应商如 "zhiye"），
+    # 故此处 title 是主要来源。
     company_name = state.get("company_name", "")
 
-    # 入口未传公司名时，从首页 <title> 提取兜底（不依赖 nav_nodes 是否为空）
-    if not company_name:
+    # 入口未传公司名时，从首页 <title> 提取
+    if not company_name or company_name == "unknown_company":
+        title_name = ""
         try:
             soup_title = BeautifulSoup(fetch_result.html, "lxml").find("title")
             if soup_title:
-                company_name = soup_title.get_text(strip=True)
+                title_name = soup_title.get_text(strip=True)
         except Exception:
             pass
+        if title_name:
+            company_name = title_name
+            logger.info("从首页 <title> 提取公司名: {}", company_name)
+        elif not company_name:
+            company_name = "unknown_company"
 
     if settings.llm_api_key:
+        # T2b：从原始 HTML 预提取同域链接文本表附在 prompt——
+        # preprocess_html 会删掉 <nav> 等导航容器，LLM 从清洗 HTML 里
+        # 看不到主导航（真实站点 0 节点的根因），链接表让 LLM 只做分级
+        link_table = _build_link_table(root_url, raw_html)
         try:
-            nav_nodes = _identify_nav_nodes_with_llm(root_url, cleaned_html)
+            nav_nodes = _identify_nav_nodes_with_llm(root_url, cleaned_html, link_table)
             logger.info("LLM 识别到 {} 个导航叶子节点", len(nav_nodes))
         except Exception as e:
             logger.warning("LLM 导航识别失败，使用规则 fallback: {}", e)
+            nav_nodes = _identify_nav_nodes_with_rules(root_url, raw_html)
+        # LLM 调用成功但返回空（2026-08-24 实测 bytedance/csdn/picc 均为 0）：
+        # 同样回退规则提取，避免整站只抓根 URL
+        if not nav_nodes:
+            logger.warning("LLM 导航识别结果为空，回退规则提取")
             nav_nodes = _identify_nav_nodes_with_rules(root_url, raw_html)
     else:
         logger.info("未配置 LLM API key，使用规则提取导航节点")
@@ -317,9 +388,25 @@ def discover_urls_node(state: AgentState) -> dict:
 
     url_queue = [node["url"] for node in unique_nodes]
 
-    logger.info("URL 全量发现完成，共 {} 个有效 URL", len(url_queue))
-    return {
+    logger.info("URL 全量发现完成：共 {} 个有效 URL，公司名: {}", len(url_queue), company_name)
+
+    result: dict = {
         "nav_nodes": unique_nodes,
         "url_queue": url_queue,
         "company_name": company_name,
     }
+
+    # T1 公司级归档目录：output_dir 在图启动前被固化为 unknown_company
+    # （build_initial_state 时公司名未知），此处公司名已最终确定——
+    # 若仍是 unknown_company 目录则回写为 output/{公司名}_{任务时间}/，
+    # 同公司多次任务天然隔离；显式传入 output_dir 的调用方不受影响。
+    old_output_dir = state.get("output_dir", "")
+    if old_output_dir and "unknown_company" in str(old_output_dir):
+        from graph.state import _safe_path_part
+
+        ts = state.get("task_created_at", "") or datetime.now().astimezone().strftime("%Y%m%d_%H%M%S")
+        new_dir = Path(settings.output_root_dir) / f"{_safe_path_part(company_name)}_{ts}"
+        result["output_dir"] = str(new_dir)
+        logger.info("归档目录回写: {} -> {}", old_output_dir, new_dir)
+
+    return result

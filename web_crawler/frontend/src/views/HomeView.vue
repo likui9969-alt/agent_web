@@ -80,6 +80,23 @@
                 <span class="task-id" :title="task.task_id">{{ task.task_id }}</span>
               </div>
               <div class="task-url" :title="task.user_input">{{ task.user_input }}</div>
+              <!-- 失败/丢失原因摘要（error 字段后端已返回） -->
+              <div
+                v-if="task.status === 'failed' || task.status === 'lost'"
+                class="task-error"
+                :title="task.error || ''"
+              >
+                {{ task.error || (task.status === 'lost' ? '后端重启，任务记录丢失' : '任务失败，详情见任务页') }}
+              </div>
+              <!-- 断点续爬跳过提示（T2a：点卡片进详情页可强制重抓） -->
+              <div
+                v-if="dbSkippedOf(task) > 0"
+                class="task-db-skipped"
+                @click.stop="goToTask(task.task_id)"
+                title="点击进入详情页强制重抓"
+              >
+                因历史记录跳过 {{ dbSkippedOf(task) }} 页，点击详情页可强制重抓
+              </div>
             </div>
 
             <div class="task-progress">
@@ -150,7 +167,7 @@ import {
   CircleClose,
 } from '@element-plus/icons-vue'
 import { useTaskStore } from '@/stores/taskStore'
-import { startTask, startBatchTasks, getTaskStatus } from '@/api/crawl'
+import { startTask, startBatchTasks, getTaskStatus, listTasks } from '@/api/crawl'
 import { POLL_INTERVAL_HOME } from '@/config/constants'
 import { usePolling } from '@/composables/usePolling'
 import UrlInput from '@/components/UrlInput.vue'
@@ -175,10 +192,10 @@ const failedCount = computed(() =>
   taskStore.tasks.filter((t) => t.status === 'failed').length
 )
 
-async function handleStart(url) {
+async function handleStart(url, forceRefresh = false) {
   starting.value = true
   try {
-    const res = await startTask(url)
+    const res = await startTask(url, null, forceRefresh)
     taskStore.addTask({
       task_id: res.task_id,
       status: res.status,
@@ -233,6 +250,11 @@ function goToTask(taskId) {
   router.push(`/task/${taskId}`)
 }
 
+// 断点续爬跳过数（T2a：任务卡黄色提示条）
+function dbSkippedOf(task) {
+  return Number(task.result?.db_skipped_count) || 0
+}
+
 const statusMap = {
   pending: { text: '等待中', type: 'info' },
   running: { text: '进行中', type: 'primary' },
@@ -240,6 +262,8 @@ const statusMap = {
   completed: { text: '已完成', type: 'success' },
   failed: { text: '失败', type: 'danger' },
   stopped: { text: '已停止', type: 'warning' },
+  lost: { text: '已丢失（后端重启）', type: 'warning' },
+  interrupted: { text: '已中断（服务重启）', type: 'warning' },
 }
 
 function statusType(status) {
@@ -263,7 +287,11 @@ async function refreshTasks() {
       const status = await getTaskStatus(task.task_id)
       taskStore.upsertTask({ ...status, user_input: task.user_input })
     } catch (e) {
-      // 单个任务失败不影响其他任务
+      // 后端重启后内存任务丢失（404）：标记"已丢失"，停止后续轮询
+      if (e.response?.status === 404) {
+        taskStore.upsertTask({ task_id: task.task_id, status: 'lost', user_input: task.user_input })
+      }
+      // 其他错误（如网络抖动）不影响其他任务，下次轮询重试
     }
   }
   if (activeTasks.length) {
@@ -275,7 +303,27 @@ function saveTasks() {
   localStorage.setItem('crawler_tasks', JSON.stringify(taskStore.tasks))
 }
 
+// T2c：以服务端任务表为准（GET /api/crawl/tasks），localStorage 仅作离线兜底
+async function refreshTaskList() {
+  try {
+    const remote = await listTasks()
+    if (!Array.isArray(remote) || !remote.length) return
+    const merged = remote.map((rt) => {
+      // 叠加本地缓存的详细字段（progress/result/error/created_at），remote 为准
+      const local = taskStore.tasks.find((t) => t.task_id === rt.task_id)
+      return local
+        ? { ...rt, progress: local.progress, result: local.result, error: local.error, created_at: local.created_at }
+        : { ...rt, progress: { total: 0, completed: 0, percent: 0 } }
+    })
+    taskStore.tasks = merged
+    saveTasks()
+  } catch (e) {
+    // 后端不可达：保留 localStorage 缓存展示
+  }
+}
+
 onMounted(() => {
+  // 先用本地缓存快速首屏，再以后端任务表修正（重启后历史任务仍可见）
   const saved = localStorage.getItem('crawler_tasks')
   if (saved) {
     try {
@@ -284,6 +332,7 @@ onMounted(() => {
       // ignore
     }
   }
+  refreshTaskList()
 })
 
 usePolling(refreshTasks, POLL_INTERVAL_HOME)
@@ -444,6 +493,28 @@ usePolling(refreshTasks, POLL_INTERVAL_HOME)
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.task-error {
+  font-size: 12px;
+  color: var(--color-danger);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.task-db-skipped {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--color-warning, #e6a23c);
+  background: rgba(230, 162, 60, 0.1);
+  border-radius: 4px;
+  padding: 2px 8px;
+  display: inline-block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+  cursor: pointer;
 }
 .task-progress {
   display: flex;

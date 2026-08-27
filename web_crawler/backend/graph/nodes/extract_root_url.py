@@ -13,21 +13,18 @@ from tools.url_utils import extract_root_url_from_text, is_valid_url, normalize_
 def _extract_company_name_from_input(user_input: str) -> str:
     """从用户输入中启发式提取公司名。
 
-    策略：
-    - 若输入含 URL，取 URL 的主域名去掉公共后缀作为兜底（如 a.b polyrocks.cn -> polyrocks）；
-    - 否则取输入文本前 30 字符作为公司名。
+    策略（T1 调整）：
+    - 输入含 URL 时返回空串——域名兜底名（如 picc.zhiye.com → "zhiye"，
+      常是 SaaS 供应商而非真实公司）质量差，让 discover_urls 用页面
+      <title> 提取更准的公司名；
+    - 输入为纯文本（自然语言）时取前 30 字符作为公司名。
     """
     if not user_input:
         return ""
     url = extract_root_url_from_text(user_input)
     if url:
-        from urllib.parse import urlparse
-        host = urlparse(url).hostname or ""
-        # 去掉公共后缀，取主域名标签
-        parts = host.split(".")
-        if len(parts) >= 2:
-            return parts[-2]
-        return host
+        # URL 输入：不提供域名兜底公司名，交由 discover_urls 从 <title> 提取
+        return ""
     return user_input.strip()[:30]
 
 

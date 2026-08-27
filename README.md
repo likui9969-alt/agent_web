@@ -2,6 +2,10 @@
 
 > 基于 LangGraph + FastAPI + Vue 3 的企业官网内容标准化归档工具。
 
+[![CI](https://github.com/likui9969-alt/agent_web/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/likui9969-alt/agent_web/actions/workflows/ci.yml)
+[![Lint](https://img.shields.io/badge/lint-ruff-black?logo=python)](https://github.com/likui9969-alt/agent_web/actions/workflows/ci.yml)
+[![Tests](https://img.shields.io/badge/tests-119_py_49_vue-brightgreen?logo=pytest)](https://github.com/likui9969-alt/agent_web/actions/workflows/ci.yml)
+
 ## 演示
 
 > 演示视频待录制：`docker compose up` → 输入官网 URL → 查看进度/日志（含 Agent 决策来源）→ 浏览归档 HTML。
@@ -37,7 +41,7 @@ agent-页面抓取web/
 ├── .gitignore
 ├── .env.example              # 环境变量模板（复制为 .env 后填写）
 ├── README.md
-├── docs/                     # 优化计划、审查报告
+├── plan/                     # 架构决策、实施计划、问题诊断
 ├── web_crawler/
 │   ├── backend/              # FastAPI + LangGraph 后端
 │   │   ├── main.py           # 服务入口
@@ -335,8 +339,7 @@ claude mcp add website-crawler -- python mcp_server.py
 
 ## 文档
 
-- `docs/`：优化计划、优化记录、审查报告。
-- `backend/docs/module_qa_log.md`：核心模块功能说明。
+- `plan/`：架构决策、实施计划、问题诊断报告。
 
 ## 核心约束
 
